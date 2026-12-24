@@ -64,6 +64,15 @@
 
 (rule
   (package geneweb)
+  (targets communes_fr.js.gz communes_fr.js.br)
+  (deps (:input communes_fr.js))
+  (action
+    (concurrent
+      (run gzip -9 -k -f %{input})
+      (run brotli -q 11 %{input}))))
+
+(rule
+  (package geneweb)
   (targets cousins.js.gz cousins.js.br)
   (deps (:input cousins.js))
   (action
@@ -174,6 +183,15 @@
   (package geneweb)
   (targets permalink.js.gz permalink.js.br)
   (deps (:input permalink.js))
+  (action
+    (concurrent
+      (run gzip -9 -k -f %{input})
+      (run brotli -q 11 %{input}))))
+
+(rule
+  (package geneweb)
+  (targets perso_keys.js.gz perso_keys.js.br)
+  (deps (:input perso_keys.js))
   (action
     (concurrent
       (run gzip -9 -k -f %{input})

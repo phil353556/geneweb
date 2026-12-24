@@ -703,6 +703,11 @@ let safe_html_allowed_tags =
 
    Markup.ml automatically return tags names in lowercase.
 *)
+let is_script_url s =
+  (* the browsers ignore the tabs and the newlines of an URL *)
+  let s = String.of_seq (Seq.filter (fun c -> c >= ' ') (String.to_seq s)) in
+  Mutil.contains (String.lowercase_ascii s) "javascript:"
+
 let safe_html_aux escape_text escape_attribute s =
   let open Markup in
   let stack = ref [] in
@@ -719,8 +724,7 @@ let safe_html_aux escape_text escape_attribute s =
                     (String.length k <= 2
                     || String.get k 0 <> 'o'
                     || String.get k 1 <> 'n')
-                    && not
-                         (Mutil.contains (String.lowercase_ascii v) "javascript"))
+                    && not (is_script_url v))
               attrs
           in
           stack := `OK :: !stack;
@@ -764,6 +768,11 @@ let clean_html_tags s =
   s
 
 let clean_comment_tags s = Str.global_replace (Str.regexp "<!--.*-->") "" s
+
+let json_for_script json =
+  String.concat "\\u003c"
+    (String.split_on_char '<' (Yojson.Safe.to_string json))
+
 let uri_encode s = Uri.pct_encode ~component:`Query s
 let uri_decode s = try Uri.pct_decode s with _ -> s
 
@@ -1356,7 +1365,6 @@ let dir_listing dir =
   | _ -> recompute ()
   | exception Not_found -> recompute ()
 
-let parse_file_cached fl = Geneweb_templ.Parser.parse_file ~src:(`File fl) fl
 let dir_exists_cached dir = dir_listing dir <> None
 
 (* [filename] may itself contain subdirectory components (e.g.
@@ -1486,9 +1494,12 @@ let find_template_file conf fname auto_txt =
     else normalized_fname
   in
   let search_dirs = generate_search_directories conf in
-  match find_file_in_directories search_dirs final_fname with
-  | Some path -> path
-  | None -> search_in_assets (Filename.concat "etc" final_fname)
+  let path =
+    match find_file_in_directories search_dirs final_fname with
+    | Some path -> path
+    | None -> search_in_assets (Filename.concat "etc" final_fname)
+  in
+  if Secure.check path then path else ""
 
 (* ************************************************************************ *)
 (*  [Fonc] etc_file_name : config -> string -> string                       *)
@@ -3161,92 +3172,6 @@ let display_options conf =
   match p_getenv conf.env "color" with
   | Some c -> s ^^^ "&color=" ^<^ (Mutil.encode c :> Adef.escaped_string)
   | None -> s
-
-(* Hashtbl qui associe un user à la liste des dernières personnes visitées. *)
-(* On en profite aussi pour stocker la date de la dernière visite.          *)
-type cache_visited_t = (string, (Driver.iper * string) list) Hashtbl.t
-
-(* ************************************************************************ *)
-(*  [Fonc] cache_visited : config -> string                                 *)
-
-(* ************************************************************************ *)
-
-(** [Description] : Renvoie le chemin du fichier de cache. [Args] :
-    - config : configuration de la base [Retour] : unit [Rem] : Exporté en clair
-      hors de ce module. *)
-let cache_visited conf =
-  Filename.concat (GWPARAM.bpath conf.bname) "cache_visited"
-
-(* ************************************************************************ *)
-(*  [Fonc] read_visited : string -> cache_visited_t                         *)
-
-(* ************************************************************************ *)
-
-(** [Description] : List le fichier de cache des dernières fiches visités.
-    [Args] :
-    - fname : le fichier de cache (qui se trouve dans base.gwb) [Retour] :
-      Hashtbl des user => dernières visites [Rem] : Exporté en clair hors de ce
-      module. *)
-let read_visited conf =
-  let fname = cache_visited conf in
-  try
-    let ic = Secure.open_in_bin fname in
-    let ht : cache_visited_t = input_value ic in
-    close_in ic;
-    ht
-  with Sys_error _ -> Hashtbl.create 0
-
-(* ************************************************************************ *)
-(*  [Fonc] write_visited : string -> Hashtbl.t string (list iper) -> unit   *)
-
-(* ************************************************************************ *)
-
-(** [Description] : Met à jour le fichier de cache des visites. [Args] :
-    - fname : le fichier de cache (qui se trouve dans base.gwb)
-    - ht : le compteur de visite [Retour] : unit [Rem] : Non exporté en clair
-      hors de ce module. *)
-let write_visited conf ht =
-  let fname = cache_visited conf in
-  try
-    let oc = Secure.open_out_bin fname in
-    output_value oc ht;
-    close_out oc
-  with Sys_error _ -> ()
-
-(* ************************************************************************ *)
-(*  [Fonc] record_visited : config -> iper -> unit                          *)
-
-(* ************************************************************************ *)
-
-(** [Description] : Vérifie si le user est ami ou magicien et met à jour le
-    fichier de cache. [Args] :
-    - conf : configuration de la base
-    - ip : iper [Retour] : unit [Rem] : Exporté en clair hors de ce module. *)
-let record_visited conf ip =
-  if conf.friend || conf.wizard then
-    let ht = read_visited conf in
-    let time = (sprintf_today conf :> string) in
-    let () =
-      try
-        let vl = Hashtbl.find ht conf.user in
-        let vl = (ip, time) :: vl in
-        (* On rend la liste unique sur les ip. *)
-        let uniq = function
-          | ([ _ ] | []) as l -> l
-          | ((ip, _) as x) :: l ->
-              let rec loop rl x = function
-                | ((ip2, _) as y) :: l ->
-                    if ip = ip2 then loop rl x l else loop (x :: rl) y l
-                | [] -> List.rev (x :: rl)
-              in
-              loop [] x l
-        in
-        let vl = uniq vl in
-        let vl = reduce_list 10 vl in
-        Hashtbl.replace ht conf.user vl
-      with Not_found -> Hashtbl.add ht conf.user [ (ip, time) ]
-    in
-    write_visited conf ht
 
 (**/**)
 

@@ -54,15 +54,27 @@ const CONFIG = {
   zoom_factor: 1.12,
   default_angle: 220,
   available_angles: [180, 220],
-  a_r: [56, 56, 54, 54, 70, 72, 100, 150, 130, 90],
-  a_m: ["S1", "C3", "C2", "C1", "R4", "R3", "R2", "R1", "R1", "R1"],
+  // Épaisseur et mode de texte des anneaux : le centre et dix générations
+  a_r: [56, 56, 54, 54, 70, 72, 100, 150, 130, 90, 90],
+  a_m: ["S1", "C3", "C2", "C1", "R4", "R3", "R2", "R1", "R1", "R1", "R1"],
   text_mode_factors: { "C3": 1.10, "C2": 1.05 }, // Mode circulaire (parents/grand-parents)
   marriage_length_thresholds: [4, 14, 24, 34, 44, 54],
   text_reduction_factor: 1,
-  svg_margin: 4
+  svg_margin: 4,
+  // Famille de la personne centrale : épaisseurs des anneaux du conjoint et
+  // des enfants, ouverture totale et d'un enfant (degrés), enfants affichés
+  family: { spouse_r: 56, child_r: 90, mark_r: 10, angle: 100, child_angle: 25, max_children: 5 }
 };
 
 const svgEl = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
+
+// Les textes venus du template sont échappés (D&#39;ARCY) : le texte seul,
+// pour ce qui n'est pas du HTML
+function plainText(html) {
+  const el = document.createElement("textarea");
+  el.innerHTML = html;
+  return el.value;
+}
 
 let isCircularMode = false;
 let renderContext = { target: null, idSuffix: '' };
@@ -79,23 +91,6 @@ let lineLayout = 'sosa';
 // Génère un ID unique selon le contexte de rendu (mode 360° ou standard)
 function contextualId(baseId) {
     return baseId + renderContext.idSuffix;
-}
-
-// Trouve un élément SVG par son ID de base, en tenant compte du préfixe de contexte
-function findElementById(baseId) {
-    // D'abord essayer sans préfixe (mode normal)
-    let element = $(baseId);
-    if (element) return element;
-
-    // En mode circulaire, essayer avec les suffixes
-    if (isCircularMode) {
-        const northEl = $(baseId + '-N');
-        if (northEl) elements.push(northEl);
-        const southEl = $(baseId + '-S');
-        if (southEl) elements.push(southEl);
-    }
-
-    return null;
 }
 
 // Trouve tous les éléments avec le même ID de base (les deux hémisphères)
@@ -247,6 +242,8 @@ const URLManager = {
 
     return {
       tool: urlParams.get('tool') || '',
+      printFormat: urlParams.get('print'),
+      family: urlParams.get('family') !== 'off',
       sortMode: urlParams.has('sort') ? 'alphabetical' : 'frequency',
       showEvents: urlParams.has('events'),
       isCircular: urlParams.get('mode') === 'couple',
@@ -254,14 +251,17 @@ const URLManager = {
       lineLayout: LINE_LAYOUTS.includes(urlParams.get('lines')) ? urlParams.get('lines') : 'sosa',
       implexMode: urlParams.get('implex') === 'num' ? 'numbered' :
                   urlParams.get('implex') === 'full' ? 'full' : 'reduced',
-      lockedPlace: urlParams.get('lock') || null
+      lock: urlParams.get('lock'), // lieu, ou tranche d'âge avec tool=age
+      showAlive: urlParams.get('alive') !== 'off',
+      lockedEvent: Events.isValid(urlParams.get('lockevt')) ? urlParams.get('lockevt') : null
     };
   },
 
   /**
    * Méthode principale : construit une URL pour une personne
    *
-   * @param {Object} person - Objet personne avec fnk, snk, oc
+   * @param {Object} person - Objet personne avec fnk, snk, oc, ou acc (ses
+   *   paramètres d'URL, donnés par le sélecteur de personnes)
    * @param {Object} options - Options de construction de l'URL
    * @returns {string} URL complète
    */
@@ -295,11 +295,12 @@ const URLManager = {
   /**
    * Construit une URL pour une recherche de lieu
    *
-   * @param {string} placeName - Nom du lieu à rechercher
+   * @param {string} escapedName - Nom du lieu à rechercher
    * @param {Object} options - Options de recherche
    * @returns {string} URL de recherche
    */
-  buildPlaceURL: function(placeName, options = {}) {
+  buildPlaceURL: function(escapedName, options = {}) {
+    const placeName = plainText(escapedName);
     const opts = {
       exactSearch: true,    // Recherche exacte ou partielle
       searchPrefix: true,   // Inclure une recherche par préfixe
@@ -390,11 +391,6 @@ const URLManager = {
    * @param {boolean} stayInFanchart - Rester dans le fanchart vs fiche individuelle
    */
   navigateToPerson: function(person, newTab = false, stayInFanchart = false) {
-    // Nettoyer le cache car on change de contexte
-    if (!stayInFanchart && !newTab) {
-      LocationDataBuilder.clearCache();
-    }
-
     if (!person || !person.fnk || !person.snk) {
       console.warn('URLManager: Personne invalide pour navigation', person);
       return false;
@@ -455,16 +451,18 @@ const URLManager = {
     // Paramètres de base obligatoires
     const params = [
       `m=${this.config.defaultParams.module}`,
-      `t=${this.config.defaultParams.template}`,
-      `p=${person.fnk}`,
-      `n=${person.snk}`
+      `t=${this.config.defaultParams.template}`
     ];
-
-    // Paramètres optionnels de la personne
-    if (person.oc) params.push(`oc=${person.oc}`);
+    if (person.acc) {
+      params.push(person.acc);
+    } else {
+      params.push(`p=${person.fnk}`, `n=${person.snk}`);
+      if (person.oc) params.push(`oc=${person.oc}`);
+    }
 
     // État du fanchart si demandé
     if (options.useCurrentState) this._addFanchartState(params, options);
+    if (options.printFormat) params.push(`print=${options.printFormat}`);
 
     return this.config.basePerson + params.join('&');
   },
@@ -484,6 +482,7 @@ const URLManager = {
         params.push(`angle=${current_angle}`);
       }
       if (lineLayout !== 'sosa') params.push(`lines=${lineLayout}`);
+      if (!FamilyRenderer.visible) params.push('family=off');
     }
 
     if (options.preserveTools) {
@@ -496,11 +495,15 @@ const URLManager = {
           params.push('events');
         }
 
-        const lockedPlace = PlacesHighlighter?.state?.lockedPlace ||
-                            new URLSearchParams(window.location.search).get('lock');
+        const { lockedPlace, lockedEvent } = PlacesHighlighter.state;
         if (lockedPlace) {
           params.push(`lock=${encodeURIComponent(lockedPlace)}`);
+        } else if (lockedEvent) {
+          params.push(`lockevt=${lockedEvent}`);
         }
+      } else if (tool === 'age') {
+        if (AgeHighlighter.lockedId) params.push(`lock=${AgeHighlighter.lockedId}`);
+        if (!AgeHighlighter.showAlive) params.push('alive=off');
       }
       if (implexMode === 'numbered') params.push('implex=num');
       else if (implexMode === 'full') params.push('implex=full');
@@ -512,7 +515,7 @@ const URLManager = {
 const Utils = {
   ageCategory: function (age) {
     const a = Number(age);
-    if (!Number.isFinite(a) || a <= 0) return null;
+    if (!Number.isFinite(a) || a < 0) return null;
 
     const limits = [40, 55, 70, 85];
     for (let i = 0; i < limits.length; i++) {
@@ -558,9 +561,6 @@ const Utils = {
 
 // ========== Module de construction des données de lieux ==========
 const LocationDataBuilder = {
-  _locationCache: new Map(),
-  _generationCache: new Map(),
-
   /*
    * Fonction principale qui orchestre toute la construction des données de lieux
    * @param {number} maxGeneration - Génération maximum à considérer
@@ -573,33 +573,26 @@ const LocationDataBuilder = {
         PlacesInterface.cache.invalidateSort();
     }
 
-    // Vérifier le cache de génération
-    if (this._generationCache.has(targetGeneration)) {
-      const cached = this._generationCache.get(targetGeneration);
-      lieux = cached.lieux;
-      lieux_a = cached.lieux_a;
-      this.restoreGlobalFlags();
-      return;
-    }
-
-    // Construction normale si pas en cache
     this.resetLocationData();
-    const filteredAncestors = this.filterAncestorsByGeneration(targetGeneration);
 
     // Traitement principal
-    Object.values(filteredAncestors).forEach(person => {
+    this.getDisplayedPersons(targetGeneration).forEach(person => {
       this.processPersonAllLocations(person);
     });
 
     // Construction de l'array final
     this.buildFinalLocationArray();
+  },
 
-    // Mettre en cache pour cette génération
-    this._generationCache.set(targetGeneration, {
-      lieux: { ...lieux },
-      lieux_a: [...lieux_a],
-      flags: this.captureGlobalFlags()
-    });
+  /**
+   * Personnes affichées, les ancêtres d'abord : le défilement de la famille
+   * ne change pas les classes de leurs lieux (L0, L1…)
+   */
+  getDisplayedPersons: function(maxGeneration) {
+    return [
+      ...Object.values(this.filterAncestorsByGeneration(maxGeneration)),
+      ...FamilyRenderer.getPersons()
+    ];
   },
 
   /**
@@ -668,7 +661,7 @@ const LocationDataBuilder = {
     }
 
     // Mise à jour des compteurs
-    this.updateLocationCounters(lieux[cleanPlaceName], eventType), person.sosa;
+    this.updateLocationCounters(lieux[cleanPlaceName], eventType);
   },
 
   /**
@@ -696,7 +689,6 @@ const LocationDataBuilder = {
     const entry = {
       cnt: 0,
       c: null,
-      maxGeneration: 0,
 
       // Métadonnées géographiques
       isSubLocation: locationStructure.isSubLocation,
@@ -721,17 +713,13 @@ const LocationDataBuilder = {
   },
 
   /**
-   * Met à jour les compteurs pour un lieu donné avec tracking de la génération
+   * Met à jour les compteurs pour un lieu donné
    * @param {Object} locationEntry - Entrée de lieu dans l'objet lieux
    * @param {string} eventType - Type d'événement à incrémenter
    */
-  updateLocationCounters: function(locationEntry, eventType, sosa) {
+  updateLocationCounters: function(locationEntry, eventType) {
     const countField = Events.count(eventType);
     const flagField = Events.svgPrefix(eventType);
-
-    // Calculer la génération depuis le Sosa
-    const generation = sosa ? Math.floor(Math.log2(sosa)) + 1 : 0;
-    locationEntry.maxGeneration = Math.max(locationEntry.maxGeneration, generation);
 
     // Incréments
     locationEntry[countField]++;
@@ -774,29 +762,6 @@ const LocationDataBuilder = {
         console.warn(`⚠️ Données corrompues pour le lieu: ${placeName}`);
       }
     });
-  },
-
-  /**
-   * Capture l'état des flags globaux pour le cache
-   */
-  captureGlobalFlags: function() {
-    const flags = {};
-    Events.types.forEach(eventType => {
-      flags[Events.flagProp(eventType)] = window[Events.flagProp(eventType)];
-    });
-    return flags;
-  },
-
-  /**
-   * Restaure les flags depuis le cache
-   */
-  restoreGlobalFlags: function() {
-    const cached = this._generationCache.get(max_gen);
-    if (cached?.flags) {
-      Object.entries(cached.flags).forEach(([flag, value]) => {
-        window[flag] = value;
-      });
-    }
   },
 
   /**
@@ -872,14 +837,6 @@ const LocationDataBuilder = {
     });
 
     return stats;
-  },
-
- /**
-   * Nettoie le cache (appelé lors des changements majeurs)
-   */
-  clearCache: function() {
-    this._locationCache.clear();
-    this._generationCache.clear();
   }
 };
 
@@ -1184,11 +1141,8 @@ const PlacesInterface = {
     const personsElement = this.cache.elements.summaryPersons;
     if (!personsElement) return;
 
-    // Utiliser le cache des ancêtres filtrés de LocationDataBuilder
-    const filteredAncestors = LocationDataBuilder.filterAncestorsByGeneration(max_gen);
-
     let personsWithPlaces = 0;
-    Object.values(filteredAncestors).forEach(person => {
+    LocationDataBuilder.getDisplayedPersons(max_gen).forEach(person => {
       // Vérifier si au moins un lieu existe
       const hasPlace = Events.types.some(eventType => {
         const placeField = Events.place(eventType);
@@ -1230,43 +1184,16 @@ const PlacesInterface = {
    * Configuration du surlignage des totaux d'événements
    */
   setupEventTotalHighlights: function() {
-    // Sauvegarde du lock pendant le survol des totaux
-    let savedLockState = null;
-
     document.querySelectorAll('.summary-event-label').forEach(label => {
       const eventType = label.dataset.eventType;
       if (!eventType) return;
 
-      label.style.cursor = 'pointer';
-
       label.addEventListener('mouseenter', () => {
-        // Sauvegarder l'état complet du lock
-        savedLockState = PlacesHighlighter.state.lockedPlace ? {
-          place: PlacesHighlighter.state.lockedPlace,
-          events: [...PlacesHighlighter.state.lockedPlaceEvents]
-        } : null;
-
-        // Afficher le surlignage des totaux (efface tout)
+        clearTimeout(PlacesHighlighter.state.hoverTimeout);
         PlacesHighlighter.highlightByEventType(eventType);
       });
-
-      label.addEventListener('mouseleave', () => {
-        PlacesHighlighter.clearAllHighlights();
-
-        // Restaurer le lock s'il y en avait un
-        if (savedLockState) {
-          PlacesHighlighter.state.lockedPlace = savedLockState.place;
-          PlacesHighlighter.state.lockedPlaceEvents = savedLockState.events;
-
-          const lockedPlaceData = lieux[savedLockState.place];
-          if (lockedPlaceData?.domElement) {
-            lockedPlaceData.domElement.classList.add('locked');
-          }
-          PlacesHighlighter.restoreLockedPlaceState();
-        }
-
-        savedLockState = null;
-      });
+      label.addEventListener('mouseleave', () => PlacesHighlighter.restoreLockedState());
+      label.addEventListener('click', () => PlacesHighlighter.toggleEventLock(eventType));
     });
   },
 
@@ -1369,11 +1296,8 @@ const PlacesPanelControls = {
     const panel = PlacesInterface.cache.elements.panel;
 
     // État des événements
-    if (showEvents) {
-      panel.classList.add('show-events');
-      const icon = document.querySelector('.events-toggle i');
-      if (icon) icon.className = 'far fa-lightbulb';
-    }
+    panel.classList.toggle('show-events', showEvents);
+    this.updateEventsButton();
 
     // Recherche
     const searchInput = panel.querySelector('.search-input');
@@ -1437,23 +1361,16 @@ const PlacesPanelControls = {
   toggleEventsDisplay: function() {
     showEvents = !showEvents;
 
-    const panel = PlacesInterface.cache.elements.panel;
-    panel.classList.toggle('show-events');
-
-    const icon = document.querySelector('.events-toggle i');
-    if (icon) {
-      icon.className = panel.classList.contains('show-events')
-        ? 'fas fa-lightbulb'
-        : 'far fa-lightbulb';
-    }
-
-    // Update toggle button title
-    const btn = document.querySelector('.events-toggle');
-    if (btn) {
-      btn.title = showEvents ? t('hide_events') : t('show_events');
-    }
-
+    PlacesInterface.cache.elements.panel.classList.toggle('show-events', showEvents);
+    this.updateEventsButton();
     URLManager.updateCurrentURL();
+  },
+
+  updateEventsButton: function() {
+    const btn = document.querySelector('.events-toggle');
+    if (!btn) return;
+    btn.title = showEvents ? t('hide_events') : t('show_events');
+    btn.querySelector('i').className = showEvents ? 'fas fa-lightbulb' : 'far fa-lightbulb';
   },
 
   /**
@@ -1548,6 +1465,8 @@ const PlacesHighlighter = {
     hoverTimeout: null,
     lockedPlace: null,
     lockedPlaceEvents: [],
+    lockedEvent: null,
+    overflowTimeout: null,
     tempIndicators: false
   },
 
@@ -1611,9 +1530,10 @@ const PlacesHighlighter = {
 
       // Hors d'un lieu : nettoyer et restaurer le lock
       if (!placeContent) {
-        this.cleanupHoveredPlaces();
-        this.restoreLockedPlaceState();
+        // Déjà au repos : tous les lieux de l'événement sont à surligner
+        if (this.state.lockedEvent && !this.state.currentHoveredPlace) return;
         this.state.currentHoveredPlace = null;
+        this.restoreLockedState();
         return;
       }
 
@@ -1638,16 +1558,7 @@ const PlacesHighlighter = {
       }
 
       // Suspendre visuellement le lieu locké pendant le survol d'un autre
-      if (this.state.lockedPlace) {
-        const lockedData = lieux[this.state.lockedPlace];
-        if (lockedData) {
-          this.highlightInSVG(this.state.lockedPlace, lockedData, false);
-          if (lockedData.indicatorElement) {
-            lockedData.indicatorElement.querySelectorAll('.indicator, .line-break').forEach(el => el.remove());
-          }
-        }
-      }
-
+      this.suspendLockedPlace();
       this.highlightPlace(placeName, 'list');
     }, { capture: true, passive: true });
 
@@ -1656,14 +1567,8 @@ const PlacesHighlighter = {
       if (!placesList.contains(e.relatedTarget)) {
         clearTimeout(this.state.hoverTimeout);
         this.state.hoverTimeout = setTimeout(() => {
-          this.cleanupHoveredPlaces();
           this.state.currentHoveredPlace = null;
-
-          if (this.state.lockedPlace) {
-            this.restoreLockedPlaceState();
-          } else {
-            this.clearAllHighlights();
-          }
+          this.restoreLockedState();
         }, 50);
       }
     });
@@ -1710,7 +1615,10 @@ const PlacesHighlighter = {
     this.state.highlighted.add(this.state.lockedPlace);
 
     const lockedData = lieux[this.state.lockedPlace];
-    if (!lockedData) return;
+    if (!lockedData) {
+      this.clearAllHighlights(true);
+      return;
+    }
 
     // Retirer person-match pour que le lieu redevienne violet (pas vert)
     if (lockedData.domElement) {
@@ -1794,6 +1702,12 @@ const PlacesHighlighter = {
     });
 
     this.applyHighlights(highlightMap, source);
+
+    // La liste montre les lieux de la personne survolée, l'éventail garde
+    // l'événement verrouillé
+    if (this.state.lockedEvent) {
+      this.highlightEventSectors(this.state.lockedEvent, this.getPlacesWithEvent(this.state.lockedEvent));
+    }
   },
 
 
@@ -1884,8 +1798,8 @@ const PlacesHighlighter = {
     this.grayOutOthers();
 
     // Gestion de l'overflow
-    if (elementsToShow.length > 0 && typeof ModernOverflowManager !== 'undefined') {
-      setTimeout(() => {
+    if (elementsToShow.length > 0) {
+      this.state.overflowTimeout = setTimeout(() => {
         ModernOverflowManager.handleOverflow(elementsToShow);
       }, 50);
     }
@@ -1898,7 +1812,7 @@ const PlacesHighlighter = {
     // Deux logiques distinctes :
     // - preserveLock : il y a un lock actif à préserver
     // - isLockingThisPlace : ce lieu EST le lieu locké (ne pas ajouter person-match)
-    const preserveLock = !!this.state.lockedPlace;
+    const preserveLock = this.hasLock();
     const isLockingThisPlace = (this.state.lockedPlace === placeName);
     this.clearAllHighlights(preserveLock);
 
@@ -2023,34 +1937,75 @@ const PlacesHighlighter = {
    * Surlignage spécialisé pour les totaux d’événement NBMDS
    */
   highlightByEventType: function(eventType) {
-    this.clearAllHighlights();
+    this.suspendLockedPlace();
+    this.clearAllHighlights(true);
 
-    const placesToHighlight = [];
+    const places = this.getPlacesWithEvent(eventType);
+    if (!places.length) return;
 
-    // Collecter tous les lieux ayant ce type d'événement
-    Object.entries(lieux).forEach(([placeName, placeData]) => {
-      if (placeData[Events.svgPrefix(eventType)]) {
-        placesToHighlight.push(placeName);
-      }
+    places.forEach(placeName => {
+      lieux[placeName].domElement?.classList.add('person-match');
+      this.state.highlighted.add(placeName);
     });
-
-    // Surligner les lieux dans la liste (inchangé)
-    placesToHighlight.forEach(placeName => {
-      const placeData = lieux[placeName];
-      if (placeData?.domElement) {
-        placeData.domElement.classList.add('person-match');
-        this.state.highlighted.add(placeName);
-      }
-    });
-
-    // Logique SVG simplifiée par type d'événement
-    if (eventType === 'marriage') {
-      this.highlightMarriageSectors(placesToHighlight);
-    } else {
-      this.highlightPersonSectorsByEvent(placesToHighlight, eventType);
-    }
-
+    this.highlightEventSectors(eventType, places);
     this.grayOutOthers();
+  },
+
+  getPlacesWithEvent: function(eventType) {
+    return Object.keys(lieux).filter(placeName => lieux[placeName][Events.svgPrefix(eventType)]);
+  },
+
+  highlightEventSectors: function(eventType, places) {
+    if (eventType === 'marriage') {
+      this.highlightMarriageSectors(places);
+    } else {
+      this.highlightPersonSectorsByEvent(places, eventType);
+    }
+  },
+
+  // Le verrou est unique : un lieu ou un type d'événement
+  hasLock: function() {
+    return !!(this.state.lockedPlace || this.state.lockedEvent);
+  },
+
+  toggleEventLock: function(eventType) {
+    const isLocking = this.state.lockedEvent !== eventType;
+    if (isLocking && !this.getPlacesWithEvent(eventType).length) return;
+
+    this.clearAllHighlights();
+    if (isLocking) {
+      this.state.lockedEvent = eventType;
+      this.restoreLock();
+    }
+    URLManager.updateCurrentURL();
+  },
+
+  // Efface le lieu verrouillé, sans le déverrouiller, le temps d'un survol
+  suspendLockedPlace: function() {
+    const lockedData = lieux[this.state.lockedPlace];
+    if (!lockedData) return;
+    this.highlightInSVG(this.state.lockedPlace, lockedData, false);
+    lockedData.indicatorElement?.querySelectorAll('.indicator, .line-break').forEach(el => el.remove());
+  },
+
+  // Affichage au repos, après un survol : le verrou s'il y en a un
+  restoreLockedState: function() {
+    if (!document.body.classList.contains('place')) return;
+    if (this.state.lockedEvent) {
+      this.highlightByEventType(this.state.lockedEvent);
+    } else if (this.state.lockedPlace) {
+      this.clearOverflow();
+      this.clearTemporaryIndicators();
+      this.cleanupHoveredPlaces();
+      this.restoreLockedPlaceState();
+    } else {
+      this.clearAllHighlights();
+    }
+  },
+
+  clearOverflow: function() {
+    clearTimeout(this.state.overflowTimeout);
+    ModernOverflowManager.clearOverflowSections();
   },
 
   /**
@@ -2168,7 +2123,7 @@ const PlacesHighlighter = {
       placeName;
 
     // Mettre à jour le texte sans perdre le style
-    nameElement.textContent = fullName;
+    nameElement.innerHTML = fullName;
   },
 
   /**
@@ -2251,9 +2206,7 @@ const PlacesHighlighter = {
     }
 
     // Nettoyer l'overflow si présent
-    if (typeof ModernOverflowManager !== 'undefined' && ModernOverflowManager.clearOverflowSections) {
-      ModernOverflowManager.clearOverflowSections();
-    }
+    this.clearOverflow();
 
     // Nettoyer le verrou visuel (sauf si préservé)
     if (!preserveLock) {
@@ -2263,6 +2216,8 @@ const PlacesHighlighter = {
       }
       this.state.lockedPlace = null;
       this.state.lockedPlaceEvents = [];
+      document.querySelector('.summary-event-label.locked')?.classList.remove('locked');
+      this.state.lockedEvent = null;
     }
   },
 
@@ -2286,29 +2241,19 @@ const PlacesHighlighter = {
    * Restaure l'état visuel du lock après redessin ou chargement
    */
   restoreLock: function() {
-    // Si pas de lock en mémoire, lire depuis l'URL
-    if (!this.state.lockedPlace) {
-      const lockedPlace = new URLSearchParams(window.location.search).get('lock');
-      if (lockedPlace && lieux[lockedPlace]) {
-        this.state.lockedPlace = lockedPlace;
-        const placeData = lieux[lockedPlace];
-        if (placeData) {
-          this.state.lockedPlaceEvents = Events.types.filter(
-            eventType => placeData[Events.svgPrefix(eventType)]
-          );
-        }
-      }
-    }
-
-    if (!this.state.lockedPlace) return;
-
-    const placeData = lieux[this.state.lockedPlace];
-    if (!placeData || !placeData.domElement) {
-      this.state.lockedPlace = null;
-      this.state.lockedPlaceEvents = [];
+    if (this.state.lockedEvent) {
+      document.querySelector(`.summary-event-label[data-event-type="${this.state.lockedEvent}"]`).classList.add('locked');
+      this.restoreLockedState();
       return;
     }
 
+    // Un lieu absent des personnes affichées reste verrouillé, sans surlignage
+    const placeData = lieux[this.state.lockedPlace];
+    if (!placeData?.domElement) return;
+
+    this.state.lockedPlaceEvents = Events.types.filter(
+      eventType => placeData[Events.svgPrefix(eventType)]
+    );
     placeData.domElement.classList.add('locked');
     this.restoreLockedPlaceState();
   },
@@ -2429,9 +2374,10 @@ const CircularModeRenderer = {
     }
 
     const title = svgEl("title");
+    const name = plainText(`${person.fn} ${person.sn}`);
     title.textContent = person.has_parents
-      ? `${t('recenter_tree_on')} ${person.fn} ${person.sn}`
-      : `${person.fn} ${person.sn} : ${t('no_known_parents')}`;
+      ? `${t('recenter_tree_on')} ${name}`
+      : `${name} : ${t('no_known_parents')}`;
     text.appendChild(title);
 
     group.appendChild(text);
@@ -2611,26 +2557,7 @@ const SVGRenderer = {
     circle.setAttribute("r", r);
 
     if (options.isBackground) {
-      let classes = ['bg'];
-
-      if (p.birth_place && lieux[p.birth_place]) {
-        classes.push("bi-" + lieux[p.birth_place].c);
-      }
-      if (p.baptism_place && lieux[p.baptism_place]) {
-        classes.push("ba-" + lieux[p.baptism_place].c);
-      }
-      if (p.death_place && lieux[p.death_place]) {
-        classes.push("de-" + lieux[p.death_place].c);
-      }
-      if (p.burial_place && lieux[p.burial_place]) {
-        classes.push("bu-" + lieux[p.burial_place].c);
-      }
-      if (p.age) {
-        const ageClass = Utils.ageClass(Number(p.age));
-        if (ageClass) classes.push(ageClass);
-      }
-
-      circle.setAttribute("class", classes.join(' '));
+      this.applyBackgroundClasses(circle, p, 'person');
     } else {
       circle.setAttribute("class", "link");
 
@@ -2638,6 +2565,7 @@ const SVGRenderer = {
     }
 
     g.append(circle);
+    if (options.isBackground) this.drawAliveMark(g, r - 8, -45, p);
     return circle;
   },
 
@@ -2663,7 +2591,28 @@ const SVGRenderer = {
     }
 
     g.append(path);
+    if (options.isBackground && options.type === 'person') {
+      // Dans l'angle extérieur gauche du secteur
+      const r = r2 - 7;
+      this.drawAliveMark(g, r, a1 + 7 / r * 180 / Math.PI, p);
+    }
     return path;
+  },
+
+  // Étoile des personnes vivantes, visible avec l'outil des âges ; noire comme
+  // le texte, le plus contrasté sur tous les fonds de la palette
+  drawAliveMark: function(g, r, angle, p) {
+    if (!p.alive) return;
+    const { x, y } = polarToCartesian(r, angle);
+    const points = Array.from({ length: 10 }, (_, i) => {
+      const radius = i % 2 ? 1.5 : 3.6;
+      const a = Math.PI * (i / 5 - 0.5);
+      return `${x + radius * Math.cos(a)},${y + radius * Math.sin(a)}`;
+    });
+    const mark = svgEl("polygon");
+    mark.setAttribute("points", points.join(' '));
+    mark.setAttribute("class", "alive-mark");
+    g.append(mark);
   },
 
   applyBackgroundClasses: function(element, p, type) {
@@ -2749,7 +2698,7 @@ const SVGRenderer = {
                 // Mode numéroté : essayer d'afficher la chaîne si disponible
                 if (typeof ImplexResolver !== 'undefined' && ImplexResolver.resolveImplexChain) {
                     const resolution = ImplexResolver.resolveImplexChain(currentSosa);
-                    if (resolution && resolution.chain) {
+                    if (resolution.chain.length > 1) {
                         html += `<small> (${resolution.chain.join(' › ')})</small>`;
                     } else {
                         html += `<small> (Sosa ${currentSosa} › ${p.sosasame})</small>`;
@@ -2763,7 +2712,7 @@ const SVGRenderer = {
                 html += `<small> (Sosa ${currentSosa})</small>`;
             }
         } else {
-            html += `<small> (Sosa ${currentSosa})</small>`;
+            html += `<small> (${p.relation || `Sosa ${currentSosa}`})</small>`;
         }
         html += `</h2>`;
 
@@ -2797,21 +2746,25 @@ const SVGRenderer = {
       }
 
       if (displayPerson.age_text) {
-        html += `<div><strong>${t('age')}${t('column')}</strong> ${displayPerson.age_text}</div>`;
+        html += `<div><strong>${t('age')}${t('column')}</strong> ${displayPerson.age_text}${displayPerson.alive ? ` (${displayPerson.alive})` : ''}</div>`;
+      }
+
+      if (p.union_text) {
+        html += `<div>${p.union_text}</div>`;
       }
 
       // Implex notice
-      if (isImplex) {
-        const cloneCount = ImplexResolver.getAllClones(p.sosasame || currentSosa).length;
+      const cloneCount = isImplex ? ImplexResolver.getAllClones(p.sosasame).length : 0;
+      if (cloneCount > 0) {
         html += `<div class="implex-notice">`;
-        html += `<strong>${t('implex')}${t('column')}</strong> ${t('appears')} ${cloneCount + 1} ${cloneCount + 1 > 1 ? t('times') : t('time')}.`;
+        html += `<strong>${t('implex')}${t('column')}</strong> ${t('appears')} ${cloneCount + 1} ${t('times')}.`;
         html += `</div>`;
       }
 
       panel.innerHTML = html;
 
     } else if (type === "marriage") {
-      const years = parseInt(p.marriage_length) || -1;
+      const years = p.marriage_length ? parseInt(p.marriage_length) : -1;
       let html = `<h2>${t('marriage')}</h2>`;
 
       const marriageDate = p.marriage_date_ || p.marriage_date;
@@ -2880,16 +2833,16 @@ const SVGRenderer = {
       // En mode circulaire, p contient déjà les bonnes données
       // On utilise originalSosa pour l'affichage du numéro Sosa
       const displaySosa = p.originalSosa || p.sosa;
-      const displayData = isCircularMode ? p : ImplexResolver.getDisplayData(p.sosa);
-      if (displayData) {
-        const enhancedPerson = {
-          ...displayData,
-          sosa: displaySosa,  // Afficher le Sosa original
-          sosasame: p.sosasame
-        };
-        this.buildTooltipContent(panel, enhancedPerson, type);
-        panel.style.display = "block";
-      }
+      // Un ancêtre d'implexe déplié n'a pas d'entrée à son propre Sosa
+      const displayData = isCircularMode ? p
+        : ImplexResolver.getDisplayData(p.sosa) || ImplexResolver.getDisplayData(p.sosasame) || p;
+      const enhancedPerson = {
+        ...displayData,
+        sosa: displaySosa,  // Afficher le Sosa original
+        sosasame: p.sosasame
+      };
+      this.buildTooltipContent(panel, enhancedPerson, type);
+      panel.style.display = "block";
     } else if (panel) {
       this.buildTooltipContent(panel, p, type);
       panel.style.display = "block";
@@ -2917,12 +2870,12 @@ const SVGRenderer = {
 
     // 3. Modes spéciaux
     if (document.body.classList.contains('age')) {
-      AgeHighlighter.handleSVGHover(p, type, 'enter');
+      AgeHighlighter.handleSVGHover(p, type);
     }
 
     if (document.body.classList.contains('place') && PlacesInterface.cache.elements.panel) {
         const displayPerson = isCircularMode ? p :
-            ((type === 'person' && p.sosa) ? ImplexResolver.getDisplayData(p.sosa) : p);
+            ((type === 'person' && ImplexResolver.getDisplayData(p.sosa)) || p);
 
         if (displayPerson) {
             const displaySosa = p.originalSosa || p.sosa;
@@ -2954,7 +2907,7 @@ const SVGRenderer = {
               }
 
               // Afficher les indicateurs de l'individu (comportement normal)
-              const hasLock = !!PlacesHighlighter.state.lockedPlace;
+              const hasLock = PlacesHighlighter.hasLock();
               PlacesHighlighter.highlight(placeNames, events, 'svg', hasLock);
             } else if (PlacesHighlighter.state.lockedPlace) {
               // L'individu n'a aucun lieu - supprimer les indicateurs du lieu locké
@@ -3023,17 +2976,11 @@ const SVGRenderer = {
 
     // 3. Modes spéciaux place puis age
     if (document.body.classList.contains('place')) {
-      if (PlacesHighlighter.state.lockedPlace) {
-        PlacesHighlighter.clearTemporaryIndicators();
-        PlacesHighlighter.cleanupHoveredPlaces();
-        PlacesHighlighter.restoreLockedPlaceState();
-      } else {
-        PlacesHighlighter.clearAllHighlights();
-      }
+      PlacesHighlighter.restoreLockedState();
     }
 
     if (document.body.classList.contains('age')) {
-      AgeHighlighter.clearAllHighlights();
+      AgeHighlighter.restoreLock();
     }
 
     // 4. Nettoyage des implexes
@@ -3079,7 +3026,9 @@ const SVGRenderer = {
       // Gérer les mariages selon le Sosa
       if (!isCircularMode) {
         if (person.sosa && person.sosa % 2 === 1) {
-          const spouse = ancestor["S" + (person.sosa - 1)];
+          const spouse = Number(person.sosa) === 1
+            ? FamilyRenderer.getUnion()?.spouse
+            : ancestor["S" + (person.sosa - 1)];
           addPlaceIfExists(spouse?.marriage_place, 'marriage');
         } else {
           addPlaceIfExists(person.marriage_place, 'marriage');
@@ -3120,6 +3069,24 @@ const SVGRenderer = {
     });
   },
 
+  // Case vide : un + au survol, vers un formulaire ouvert dans un nouvel onglet
+  drawAddLink: function(g, r1, r2, a1, a2, params, label) {
+    const link = svgEl("a");
+    link.setAttribute("href", base_url + params);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("class", "add-link");
+    this.drawPie(link, r1, r2, a1, a2);
+
+    const { x, y } = polarToCartesian((r1 + r2) / 2, (a1 + a2) / 2);
+    const plus = svgEl("path");
+    plus.setAttribute("d", `M ${x - 7},${y} h 14 M ${x},${y - 7} v 14`);
+    plus.setAttribute("class", "plus");
+    const title = svgEl("title");
+    title.textContent = label;
+    link.append(plus, title);
+    g.append(link);
+  },
+
   drawNavigationSymbol: function(g, pathId, p, pathLength, hasParents) {
     let fontSize = 55;
     if (2 * standard_width > pathLength) {
@@ -3138,7 +3105,8 @@ const SVGRenderer = {
       text.innerHTML = `<textPath xlink:href="#${pathId}" startOffset="50%" style="font-size:${fontSize}%;">&#x2716;</textPath>`;
     }
     const title = svgEl("title");
-    title.textContent = hasParents ? `${t('recenter_tree_on')} ${p.fn} ${p.sn}` : `${p.fn} ${p.sn} : ${t('no_known_parents')}`;
+    const name = plainText(`${p.fn} ${p.sn}`);
+    title.textContent = hasParents ? `${t('recenter_tree_on')} ${name}` : `${name} : ${t('no_known_parents')}`;
     text.appendChild(title);
     g.append(text);
     return text;
@@ -3170,10 +3138,12 @@ const SVGRenderer = {
 // ========== Système de rendu de texte unifié ==========
 const TextRenderer = {
   _bboxCache: {},
+  baseSize: 16,       // corps du texte du SVG avant ajustement
+  SINGLE_LINE: 1.15,  // hauteur de ligne que le texte seul dans sa case récupère
 
   getBBoxCached: function(textContent) {
     if (!this._bboxCache[textContent]) {
-      standard.textContent = textContent;
+      standard.textContent = plainText(textContent);
       this._bboxCache[textContent] = standard.getBBox();
       standard.textContent = "";
     }
@@ -3295,10 +3265,10 @@ const TextRenderer = {
         const pathLength2 = this.createRadialPath(g, pathId2, params.r1, params.r2, params.angles[1]);
         this.placeTextOnPath(g, pathId2, p.dates, classes + " dates", pathLength2, height);
     } else { // lineCount === 1
-        // Une ligne : nom complet seulement
+        // Une ligne : nom complet seulement, sans interligne à réserver
         const pathId1 = contextualId(`tp1S${sosa}`);
         const pathLength = this.createRadialPath(g, pathId1, params.r1, params.r2, params.angles[0]);
-        this.placeTextOnPath(g, pathId1, `${p.fn} ${p.sn}`, classes, pathLength, height);
+        this.placeTextOnPath(g, pathId1, `${p.fn} ${p.sn}`, classes, pathLength, height * this.SINGLE_LINE);
     }
     return g;
   },
@@ -3306,7 +3276,7 @@ const TextRenderer = {
   calculateRadialParameters: function(r1, r2, a1, a2, lineCount) {
     let myR1, myR2, angles = [];
 
-    if (a1 >= -90) {
+    if (a1 >= -90 && (a1 + a2) / 2 < 90) {
       // Orientation normale
       myR1 = r1;
       myR2 = r2;
@@ -3361,13 +3331,14 @@ const TextRenderer = {
     return { r1: myR1, r2: myR2, angles: angles };
   },
 
+  // Avec a1 > a2, le chemin va de gauche à droite sous le centre
   createCircularPath: function(g, id, r, a1, a2) {
     const path = svgEl("path");
     path.setAttribute("class", "none");
     const p1 = polarToCartesian(r, a1);
     const p2 = polarToCartesian(r, a2);
     path.setAttribute("d",
-      `M ${p1.x},${p1.y} A ${r} ${r} 0 ${(a2 - a1 > 180 ? 1 : 0)} 1 ${p2.x},${p2.y}`
+      `M ${p1.x},${p1.y} A ${r} ${r} 0 ${(a2 - a1 > 180 ? 1 : 0)} ${a2 > a1 ? 1 : 0} ${p2.x},${p2.y}`
     );
     path.setAttribute("id", id);
     g.append(path);
@@ -3389,29 +3360,25 @@ const TextRenderer = {
     return Math.abs(r2 - r1);
   },
 
+  // Taille en % pour tenir sur un chemin, au plus 100 % avant sizeFactor
+  getFontSize: function(textContent, pathLength, pathHeight, sizeFactor = 1.0) {
+    const { width, height } = this.getBBoxCached(textContent);
+    const fit = (available, needed) => Math.min(100, Math.round(100 * available * CONFIG.security / needed));
+    return Math.min(fit(pathLength, width), fit(pathHeight, height)) * sizeFactor;
+  },
+
   placeTextOnPath: function(g, pathId, textContent, classes, pathLength, pathHeight, sizeFactor = 1.0) {
-    const bbox = this.getBBoxCached(textContent);
-    const textWidth = bbox.width;
-    const textHeight = bbox.height;
-
-    let fontSizeByWidth = 100;
-    if (textWidth > pathLength * CONFIG.security) {
-      fontSizeByWidth = Math.round(100 * pathLength * CONFIG.security / textWidth);
-    }
-
-    let fontSizeByHeight = 100;
-    if (textHeight > pathHeight * CONFIG.security) {
-      fontSizeByHeight = Math.round(100 * pathHeight * CONFIG.security / textHeight);
-    }
-
-    let finalFontSize = Math.min(fontSizeByWidth, fontSizeByHeight) * sizeFactor;
+    const percent = this.getFontSize(textContent, pathLength, pathHeight, sizeFactor);
+    // Chrome remonte à 6px une taille relative, pas une taille absolue
+    const pixels = percent / 100 * this.baseSize;
+    const fontSize = pixels < 6 ? pixels + 'px' : percent + '%';
 
     // Création de l'élément text avec textPath
     const text = svgEl("text");
     text.setAttribute("class", "text " + classes);
     text.style.pointerEvents = "none";
     text.innerHTML =
-      `<textPath xlink:href="#${pathId}" startOffset="50%" style="font-size:${finalFontSize}%;">` +
+      `<textPath xlink:href="#${pathId}" startOffset="50%" style="font-size:${fontSize};">` +
       textContent +
       `</textPath>`;
 
@@ -3451,9 +3418,10 @@ const UIManager = {
   addNavigationHelp: function() {
     var helpPanel = document.createElement('div');
     helpPanel.id = 'navigation-help';
-    helpPanel.style.display = 'none';
+    helpPanel.className = 'tool-popup';
+    helpPanel.hidden = true;
     helpPanel.innerHTML = `
-      <div class="help-title">${t('navigation_help')}</div>
+      <div class="popup-title">${t('navigation_help')}</div>
       <div>– ${t('help_drag')}</div>
       <div>– ${t('help_wheel')}</div>
       <div>– ${t('help_hover')}</div>
@@ -3461,9 +3429,357 @@ const UIManager = {
       <div>– ${t('help_right_drag')}</div>
       <div>– ${t('help_click_lock')}</div>
       <div>– Ctrl+${t('help_click_sheet')}</div>
+      <div class="help-marks">
+        <div><span class="mark-sample"></span>${t('no_union')}</div>
+        <div><span class="mark-sample union"></span>${t('union_without_children')}</div>
+        <div><span class="mark-sample descendants"></span>${t('with_descendants')}</div>
+      </div>
     `;
     document.body.appendChild(helpPanel);
   },
+
+  // Sélecteur de personnes, chargé au premier usage : l'éventail de la personne
+  // choisie garde les générations et les outils en cours
+  openPersonPicker: function() {
+    const open = () => PersonPicker.open(undefined, person => {
+      window.location = URLManager.buildPersonURL(person);
+    });
+    if (window.PersonPicker) {
+      open();
+      return;
+    }
+    window.GW = { prefix: base_url };
+    const script = document.createElement('script');
+    script.src = $("person-dialog").dataset.src;
+    script.onload = open;
+    document.head.append(script);
+  },
+
+  // Aide et impression s'ouvrent au même endroit, l'une ferme l'autre
+  popups: { 'navigation-help': 'b-help', 'print-panel': 'b-print' },
+
+  togglePopup: function(id) {
+    Object.entries(this.popups).forEach(([popupId, buttonId]) => {
+      const popup = $(popupId);
+      popup.hidden = popupId !== id || !popup.hidden;
+      $(buttonId).classList.toggle('active', !popup.hidden);
+      $(buttonId).setAttribute('aria-expanded', !popup.hidden);
+    });
+  }
+};
+
+// ========== Police du texte ==========
+/**
+ * Défaut, Mono et Serif suivent les réglages du navigateur. Une page ne peut
+ * pas lister les polices installées, mais elle peut en essayer : celles des
+ * systèmes, puis les plus répandues des polices libres. Le choix vaut pour ce
+ * navigateur, il n'est pas dans l'URL.
+ */
+const FontManager = {
+  STORAGE_KEY: 'fanchart-font',
+  CLASSES: ['mono', 'serif', 'large', 'readable'],
+  CANDIDATES: [
+    'Alegreya', 'Baskerville', 'Book Antiqua', 'Calibri', 'Cambria', 'Candara', 'Cinzel', 'Cochin',
+    'Constantia', 'Corbel', 'Cormorant Garamond', 'Crimson Text', 'Didot', 'EB Garamond', 'Futura',
+    'Garamond', 'Georgia', 'Gill Sans', 'Gill Sans MT', 'Hoefler Text', 'Lato', 'Libertinus Serif',
+    'Libre Baskerville', 'Lora', 'Lucida Calligraphy', 'Merriweather', 'Monotype Corsiva', 'Montserrat',
+    'Noto Sans', 'Noto Serif', 'Open Sans', 'Optima', 'Palatino', 'Palatino Linotype', 'Playfair Display',
+    'Roboto', 'Segoe UI', 'Source Serif 4', 'Spectral', 'Times New Roman', 'Trebuchet MS', 'Verdana'
+  ],
+
+  initialize: function() {
+    const select = $("font-selector");
+    const installed = this.CANDIDATES.filter(this.isInstalled);
+    if (installed.length) {
+      const group = document.createElement('optgroup');
+      group.label = t('installed_fonts');
+      installed.forEach(name => {
+        const option = new Option(name, name);
+        option.style.fontFamily = `"${name}"`;
+        group.append(option);
+      });
+      select.append(group);
+    }
+
+    let saved = '';
+    try { saved = localStorage.getItem(this.STORAGE_KEY) || ''; } catch (e) { /* stockage refusé */ }
+    select.value = saved;
+    if (select.selectedIndex < 0) select.value = '';
+    this.apply(select.value);
+
+    select.onchange = () => {
+      try { localStorage.setItem(this.STORAGE_KEY, select.value); } catch (e) { /* stockage refusé */ }
+      this.apply(select.value);
+      // Chaque nom est ajusté à sa case selon la largeur de la police
+      TextRenderer._bboxCache = {};
+      FanchartApp.reRenderWithCurrentGenerations();
+    };
+  },
+
+  // Une police absente a la largeur de la police générique qui la remplace
+  isInstalled: function(name) {
+    const context = document.createElement('canvas').getContext('2d');
+    const width = family => {
+      context.font = `72px ${family}`;
+      return context.measureText('Généalogie mWil 1789').width;
+    };
+    return ['monospace', 'serif'].some(generic => width(`"${name}", ${generic}`) !== width(generic));
+  },
+
+  apply: function(value) {
+    const isClass = this.CLASSES.includes(value);
+    fanchart.classList.remove(...this.CLASSES);
+    if (isClass) fanchart.classList.add(value);
+    fanchart.classList.toggle('installed-font', !isClass && value !== '');
+    if (isClass || value === '') root.style.removeProperty('--fc-font');
+    else root.style.setProperty('--fc-font', `"${value}"`);
+  }
+};
+
+// ========== Impression facile ==========
+/**
+ * Le navigateur produit la feuille, vectorielle : format par @page, éventail
+ * entier dimensionné en mm, titre et légende dans les angles qu'il laisse
+ * libres. Sa fenêtre d'impression propose l'imprimante ou le PDF.
+ */
+const PrintManager = {
+  MIN_PT: 6,      // corps du plus petit texte lisible, en points
+  LINE_MM: 0.25,  // épaisseur des traits, la même sur tous les formats
+  SAMPLE: 64,     // noms mesurés par génération
+  isChosen: false,
+  saved: null,
+
+  // format : feuille choisie avant de recharger la page pour d'autres générations
+  initialize: function(format) {
+    const panel = $("print-panel");
+    if (!panel) return;
+    panel.elements.title.value = plainText(`${ancestor.S1.fn} ${ancestor.S1.sn} ${ancestor.S1.dates || ''}`).trim();
+
+    $("b-print").onclick = () => {
+      UIManager.togglePopup('print-panel');
+      if (panel.hidden) return;
+      this.refresh();
+      panel.querySelector(':checked').focus();
+    };
+    panel.addEventListener('change', (e) => {
+      if (e.target.name !== 'format') return;
+      this.isChosen = true;
+      this.refresh();
+    });
+    $("print-generations").append(...Array.from({ length: max_gen_limit }, (_, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn-fanchart';
+      button.textContent = i + 1;
+      button.onclick = () => this.setGenerations(i + 1);
+      return button;
+    }));
+    panel.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.prepare();
+      window.print();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !panel.hidden) {
+        UIManager.togglePopup('print-panel');
+        $("b-print").focus();
+      }
+    });
+
+    // Aussi pour Ctrl+P, au format retenu par défaut
+    window.addEventListener('beforeprint', () => this.prepare());
+    window.addEventListener('afterprint', () => this.restore());
+
+    const radio = Array.from(panel.elements.format).find(r => r.value === format);
+    if (radio) {
+      radio.checked = true;
+      this.isChosen = true;
+      $("b-print").click();
+      URLManager.updateCurrentURL();
+    }
+  },
+
+  setGenerations: function(generations) {
+    if (generations > max_gen_loaded) {
+      URLManager.navigateToGeneration(generations, {
+        printFormat: $("print-panel").querySelector(':checked').value
+      });
+      return;
+    }
+    max_gen = generations;
+    FanchartApp.reRenderWithCurrentGenerations();
+    URLManager.updateCurrentURL();
+  },
+
+  // Dimensions en mm ; la feuille est debout pour un éventail carré (2×180°)
+  getSheet: function(radio, generations = max_gen) {
+    const { long, short } = radio.dataset;
+    const chart = FanchartApp.getChartSize(generations);
+    const isLandscape = chart.width > 1.1 * chart.height;
+    const width = Number(isLandscape ? long : short);
+    const height = Number(isLandscape ? short : long);
+    const margin = Math.max(8, Math.round(0.03 * short));
+    const scale = Math.min((width - 2 * margin) / chart.width, (height - 2 * margin) / chart.height);
+    return { width, height, margin, scale };
+  },
+
+  /**
+   * Corps du texte de chaque anneau, en unités du SVG : les trois quarts des
+   * noms y sont au moins aussi gros. Il ne dépend pas du nombre de générations
+   * affichées ; faute de noms chargés, ceux du dernier anneau connu servent.
+   */
+  getRingTextSizes: function() {
+    const angle = isCircularMode ? 180 : current_angle;
+    const sizes = [];
+    let names = [];
+    let inner = CONFIG.a_r[0];
+
+    for (let ring = 1; ring < CONFIG.a_r.length; ring++) {
+      const outer = inner + CONFIG.a_r[ring];
+      const first = 2 ** (isCircularMode ? ring + 1 : ring);
+      const step = Math.max(1, Math.floor(first / this.SAMPLE));
+      const known = [];
+      for (let sosa = first; sosa < 2 * first; sosa += step) {
+        const person = ancestor["S" + sosa];
+        if (person?.fn && person.fn !== "?") known.push(person);
+      }
+      if (known.length) names = known;
+
+      const mode = CONFIG.a_m[ring];
+      const lines = mode[0] === 'R' ? Number(mode[1]) : 3;
+      const r1 = inner + 10;
+      const arc = r => angle / 2 ** ring / 180 * Math.PI * r;
+      const fit = (text, position) => mode[0] === 'R'
+        ? TextRenderer.getFontSize(text, outer - r1, arc(r1) / lines * (lines === 1 ? TextRenderer.SINGLE_LINE : 1))
+        : TextRenderer.getFontSize(text, arc(r1 + (outer - r1) * position), (outer - r1) / 3,
+          CONFIG.text_mode_factors[mode]);
+      const ringSizes = names.map(p => lines < 3 ? fit(`${p.fn} ${p.sn}`)
+        : Math.min(fit(p.fn, 3 / 4), fit(p.sn, 1 / 2))).sort((a, b) => a - b);
+      sizes.push(TextRenderer.baseSize / 100 * ringSizes[Math.floor(ringSizes.length / 4)]);
+      inner = outer;
+    }
+    return sizes;
+  },
+
+  // Corps en points du texte le plus petit, pour une feuille et des générations
+  getPoints: function(radio, generations, ringSizes) {
+    const rings = isCircularMode ? Math.max(1, generations - 1) : generations;
+    return Math.min(...ringSizes.slice(0, rings)) * this.getSheet(radio, generations).scale / 25.4 * 72;
+  },
+
+  // Conseils de lisibilité ; propose la plus petite feuille qui convient
+  refresh: function() {
+    const radios = Array.from($("print-panel").elements.format);
+    const ringSizes = this.getRingTextSizes();
+    const limits = new Map(); // générations lisibles sur chaque feuille
+
+    radios.forEach(radio => {
+      let limit = 1;
+      while (limit < ringSizes.length && this.getPoints(radio, limit + 1, ringSizes) >= this.MIN_PT) limit++;
+      limits.set(radio, limit);
+
+      const { width, height } = this.getSheet(radio);
+      const points = this.getPoints(radio, max_gen, ringSizes);
+      const isReadable = max_gen <= limit;
+      const label = radio.closest('label');
+      label.querySelector('.print-size').textContent = `${width} × ${height} mm`;
+      label.querySelector('.print-range').textContent = `1–${limit} ${t('generations')}`;
+      label.querySelector('.print-check').className =
+        `print-check fa fa-${isReadable ? 'circle-check' : 'circle-xmark'}`;
+      label.title = `${max_gen} ${t(max_gen > 1 ? 'generations' : 'generation')}${t('column')} ` +
+        `${t(isReadable ? 'print_readable' : 'print_unreadable')} ` +
+        `(${points.toLocaleString(root.lang || undefined, { maximumFractionDigits: 1 })} pt)`;
+    });
+
+    if (!this.isChosen) {
+      (radios.find(radio => max_gen <= limits.get(radio)) || radios[radios.length - 1]).checked = true;
+    }
+
+    const limit = limits.get(radios.find(radio => radio.checked));
+    Array.from($("print-generations").children).forEach((button, i) => {
+      const isTooMany = i + 1 > limit;
+      button.disabled = isTooMany;
+      button.classList.toggle('disabled', isTooMany);
+      button.classList.toggle('active', i + 1 === max_gen);
+      button.title = isTooMany ? t('print_unreadable') : '';
+    });
+  },
+
+  prepare: function() {
+    if (this.saved) return;
+    this.refresh();
+    const panel = $("print-panel");
+    const radio = panel.querySelector(':checked');
+    const { width, height, margin, scale } = this.getSheet(radio);
+
+    // @page n'accepte pas de variable
+    let style = $("print-page");
+    if (!style) {
+      style = document.createElement('style');
+      style.id = "print-page";
+      document.head.append(style);
+    }
+    style.textContent = `@page { size: ${width}mm ${height}mm; margin: 0; }`;
+    root.style.setProperty('--fc-sheet-width', width + 'mm');
+    root.style.setProperty('--fc-sheet-height', height + 'mm');
+    root.style.setProperty('--fc-sheet-margin', margin + 'mm');
+    root.style.setProperty('--fc-sheet-font', Math.min(width, height) * 0.02 + 'mm');
+    root.style.setProperty('--fc-sheet-line', this.LINE_MM / scale + 'px');
+
+    this.fillTitle(panel.elements.title.value.trim(), panel.elements.date.checked);
+    this.fillLegend();
+
+    this.saved = {
+      viewbox: [svg_viewbox_x, svg_viewbox_y, svg_viewbox_w, svg_viewbox_h],
+      title: document.title
+    };
+    FanchartApp.fitScreen();
+    // Nom proposé pour le fichier PDF
+    document.title = `${document.title.replace(/ \(g\d+\)$/, '')} ${max_gen}g ${radio.value}`;
+  },
+
+  restore: function() {
+    if (!this.saved) return;
+    FanchartApp.set_svg_viewbox(...this.saved.viewbox);
+    document.title = this.saved.title;
+    this.saved = null;
+  },
+
+  fillTitle: function(text, hasDate) {
+    const title = document.createElement('strong');
+    title.textContent = text;
+    const details = document.createElement('div');
+    details.textContent = [
+      text && `${max_gen} ${t(max_gen > 1 ? 'generations' : 'generation')}`,
+      hasDate && new Date().toLocaleDateString(root.lang || undefined)
+    ].filter(Boolean).join(' – ');
+    $("print-title").replaceChildren(title, details);
+  },
+
+  // Ce que montrent les couleurs : lieu ou événement verrouillé, âges
+  fillLegend: function() {
+    const note = $("print-legend");
+    note.innerHTML = '';
+    if (tool === 'age') {
+      document.querySelectorAll('#age-legend .legend-section').forEach(section => {
+        note.append(section.cloneNode(true));
+      });
+      note.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+      return;
+    }
+    if (tool !== 'place') return;
+
+    const { lockedPlace, lockedEvent } = PlacesHighlighter.state;
+    const counts = lockedEvent ? LocationDataBuilder.getEventStatistics() : null;
+    const place = lieux[lockedPlace];
+    const events = lockedEvent ? [lockedEvent]
+      : place ? Events.types.filter(type => place[Events.count(type)] > 0) : [];
+    if (!events.length) return;
+    note.innerHTML = (place ? `<strong>${lockedPlace}</strong>` : '') + events.map(type => {
+      const count = counts ? counts[type] : place[Events.count(type)];
+      return `<div><span class="event-swatch ${type}"></span>${Events.translate(type, count)}${t('column')} ${count}</div>`;
+    }).join('');
+  }
 };
 
 const ColorManager = {
@@ -3607,8 +3923,8 @@ const ColorManager = {
         const ageButton = $("b-age");
         if (ageButton) ageButton.classList.remove("active");
 
-        // Restaurer le lock SVG si un lieu était verrouillé
-        PlacesHighlighter.restoreLockedPlaceState();
+        AgeHighlighter.clearAllHighlights();
+        PlacesHighlighter.restoreLock();
 
         // Recalculer les dimensions SVG (panneau ouvert = moins d'espace)
         FanchartApp.calculateDimensions();
@@ -3627,6 +3943,7 @@ const ColorManager = {
 
       if (isActive) {
         // Désactiver complètement
+        AgeHighlighter.setLock(null);
         document.body.className = "";
         tool = "";
         this.classList.remove("active");
@@ -3641,8 +3958,13 @@ const ColorManager = {
         // Désactiver colorisation lieux si active
         const placesButton = $("b-places-colorise");
         if (placesButton) placesButton.classList.remove("active");
+
+        AgeHighlighter.refresh();
       }
 
+      // La légende n'a pas la largeur du panneau des lieux
+      FanchartApp.calculateDimensions();
+      FanchartApp.fitScreen();
       URLManager.updateCurrentURL();
     };
   }
@@ -3650,122 +3972,93 @@ const ColorManager = {
 
 const AgeHighlighter = {
   currentHighlight: null,
+  lockedId: null, // tranche verrouillée : DA0…, DAM0…
+  showAlive: true,
   emptyCategories: new Set(),
 
   /**
-   * Gère le survol des secteurs SVG en mode âge
-   * Surligne la catégorie correspondante dans la légende
-   * @param {Object} p - Données de la personne ou du mariage
-   * @param {string} type - 'person' ou 'marriage'
-   * @param {string} action - 'enter' (leave géré par clearAllHighlights)
+   * Survol d'un secteur du SVG : surligne sa tranche dans la légende, et ses
+   * semblables sur l'éventail sauf si une autre tranche y est verrouillée
    */
-  handleSVGHover: function(p, type, action) {
-    if (action !== 'enter') return;
+  handleSVGHover: function(p, type) {
+    const categoryClass = type === 'person'
+      ? (p.age && Utils.ageClass(p.age))
+      : (p.marriage_length && Utils.marriageLengthClass(p.marriage_length));
+    if (!categoryClass) return;
 
-    let categoryClass = '';
-
-    if (type === 'person' && p.age) {
-      // Catégorie d'âge au décès (DA0-DA4)
-      categoryClass = Utils.ageClass(p.age);
-    } else if (type === 'marriage' && p.marriage_length) {
-      // Catégorie de durée de mariage (DAM0-DAM4)
-      categoryClass = Utils.marriageLengthClass(p.marriage_length);
-    }
-
-    if (categoryClass && !this.emptyCategories.has(categoryClass)) {
+    if (this.lockedId) {
+      $(categoryClass)?.classList.add('hl');
+    } else {
       this.setHighlight(categoryClass);
     }
   },
 
   initialize: function() {
-    const closeBtn = document.querySelector('.legend-close');
-    if (closeBtn) {
-      closeBtn.onclick = () => {
-        $('age-legend').style.display = 'none';
-        document.body.classList.remove('age');
-        if (typeof tool !== 'undefined') tool = '';
-        this.clearAllHighlights();
-      };
-    }
-
     const container = $('age-legend');
-    if (container) {
-      container.addEventListener('mouseenter', this.handleLegendEnter.bind(this), true);
-      container.addEventListener('mouseleave', this.handleLegendLeave.bind(this), true);
-    }
+    container.querySelector('.legend-close').onclick = () => $("b-age").click();
+
+    container.querySelectorAll('.legend-item').forEach(item => {
+      item.addEventListener('mouseenter', () => this.setHighlight(item.id));
+      item.addEventListener('mouseleave', () => this.restoreLock());
+      item.addEventListener('click', () => {
+        this.setLock(item.id === this.lockedId ? null : item.id);
+        URLManager.updateCurrentURL();
+      });
+    });
+
+    $("b-alive").onclick = () => {
+      this.showAlive = !this.showAlive;
+      this.refresh();
+      URLManager.updateCurrentURL();
+    };
   },
 
-  // Analyser les catégories vides
-  analyzeAndHideEmptyCategories: function() {
+  // Grise les tranches vides, puis rétablit la tranche verrouillée
+  refresh: function() {
     this.emptyCategories.clear();
-
-    // D'abord, remettre toutes les catégories visibles
-    const categoryTypes = [
-      { prefix: 'DA', title: t('no_person_age_range') },
-      { prefix: 'DAM', title: t('no_marriage_duration_range') }
-    ];
-
-    categoryTypes.forEach(type => {
-      for (let category = 0; category <= 4; category++) {
-        const className = type.prefix + category;
-        const legendItem = $(className);
-        if (legendItem) {
-          // Réinitialiser l'état
-          legendItem.style.opacity = '';
-          legendItem.style.pointerEvents = '';
-          legendItem.title = '';
-        }
-      }
+    document.querySelectorAll('.legend-item').forEach(item => {
+      const isEmpty = !fanchart.getElementsByClassName(item.id).length;
+      if (isEmpty) this.emptyCategories.add(item.id);
+      item.classList.toggle('empty', isEmpty);
+      item.title = !isEmpty ? ''
+        : t(item.id.startsWith('DAM') ? 'no_marriage_duration_range' : 'no_person_age_range');
     });
 
-    // Puis analyser dans le SVG actuel
-    const svg = $('fanchart');
-    if (!svg) return;
+    const aliveButton = $("b-alive");
+    aliveButton.disabled = !fanchart.querySelector('.alive-mark');
+    aliveButton.setAttribute('aria-pressed', this.showAlive && !aliveButton.disabled);
+    fanchart.classList.toggle('no-alive', !this.showAlive);
+    this.restoreLock();
+  },
 
-    categoryTypes.forEach(type => {
-      for (let category = 0; category <= 4; category++) {
-        const className = type.prefix + category;
-        const elements = svg.getElementsByClassName(className);
+  setLock: function(legendId) {
+    if (this.emptyCategories.has(legendId)) return;
+    this.lockedId = legendId;
+    this.restoreLock();
+  },
 
-        if (elements.length === 0) {
-          this.emptyCategories.add(className);
-          const legendItem = $(className);
-          if (legendItem) {
-            legendItem.style.opacity = '0.3';
-            legendItem.style.pointerEvents = 'none';
-            legendItem.title = type.title;
-          }
-        }
-      }
+  restoreLock: function() {
+    document.querySelectorAll('.legend-item').forEach(item => {
+      item.classList.toggle('locked', item.id === this.lockedId);
     });
-  },
-
-  handleLegendEnter: function(e) {
-    const legendItem = e.target.closest('.legend-item');
-    if (!legendItem || !legendItem.id || this.emptyCategories.has(legendItem.id)) return;
-    this.setHighlight(legendItem.id);
-  },
-
-  handleLegendLeave: function(e) {
-    if (!e.relatedTarget || !$('age-legend').contains(e.relatedTarget)) {
+    if (this.lockedId) {
+      this.setHighlight(this.lockedId);
+    } else {
       this.clearAllHighlights();
     }
   },
 
   setHighlight: function(legendId) {
-    if (this.emptyCategories.has(legendId)) return;
-
     this.clearAllHighlights();
+    if (this.emptyCategories.has(legendId)) return;
     this.currentHighlight = legendId;
 
     requestAnimationFrame(() => {
-      const legendItem = $(legendId);
-      if (legendItem) legendItem.classList.add('hl');
-
-      const svgElements = document.getElementsByClassName(legendId);
-      for (let i = 0; i < svgElements.length; i++) {
-        svgElements[i].classList.add('highlight');
-      }
+      if (this.currentHighlight !== legendId) return;
+      $(legendId)?.classList.add('hl');
+      Array.from(fanchart.getElementsByClassName(legendId)).forEach(element => {
+        element.classList.add('highlight');
+      });
     });
   },
 
@@ -4306,7 +4599,7 @@ const ImplexResolver = {
       return null;
     }
 
-    if (person.sosasame && implexMode === "numbered") {
+    if (person.sosasame && implexMode !== "reduced") {
       // Résoudre jusqu'à la source pour obtenir les vraies données
       const resolution = this.resolveImplexChain(sosa);
       return resolution.data;
@@ -4500,6 +4793,209 @@ const SVGGeometry = {
   }
 };
 
+// ========== Famille de la personne centrale ==========
+/**
+ * Conjoint et enfants sous la personne centrale, en ouverture 220° seulement :
+ * une union à la fois et cinq enfants au plus, des flèches mènent aux autres.
+ * Le conjoint porte les données du mariage, comme le père chez les ancêtres.
+ */
+const FamilyRenderer = {
+  visible: true,
+  unions: [],     // { spouse, children }
+  unionIndex: 0,
+  firstChild: 0,
+
+  initialize: function() {
+    const allChildren = Object.values(children);
+    const rank = (label, index, list) => list.length > 1 ? `${label} ${index + 1}/${list.length}` : label;
+
+    this.unions = Object.values(spouses).map((spouse, index, list) => {
+      spouse.relation = rank(t('spouse'), index, list);
+      const siblings = allChildren.filter(child => child.family === index + 1);
+      siblings.forEach((child, i) => {
+        child.relation = rank(t('child'), i, siblings);
+        child.union_text = !child.nb_families ? t('no_union')
+          : !child.nb_children ? t('union_without_children')
+          : `${t('with_descendants')} (${child.nb_children} ${t(child.nb_children > 1 ? 'children' : 'child')})`;
+      });
+      return { spouse: spouse, children: siblings };
+    });
+  },
+
+  isAvailable: function() {
+    return this.unions.length > 0 && current_angle === 220 && !isCircularMode;
+  },
+
+  // Union affichée, null si la famille est masquée
+  getUnion: function() {
+    return this.visible && this.isAvailable() ? this.unions[this.unionIndex] : null;
+  },
+
+  getChildren: function(union) {
+    return union.children.slice(this.firstChild, this.firstChild + CONFIG.family.max_children);
+  },
+
+  getPersons: function() {
+    const union = this.getUnion();
+    return union ? [union.spouse, ...this.getChildren(union)] : [];
+  },
+
+  // Demi-largeur et hauteur occupées sous le centre, les mêmes pour toutes les unions
+  getExtent: function() {
+    if (!this.getUnion()) return { width: 0, height: 0 };
+    const { spouse_r, child_r, mark_r, angle } = CONFIG.family;
+    const hasRing = this.unions.some(union => union.children.length > 0 || union.spouse.mod_fam);
+    const height = CONFIG.a_r[0] + spouse_r + (hasRing ? child_r + mark_r : 0);
+    return { width: Math.ceil(height * Math.sin(Math.PI / 360 * angle)), height: height };
+  },
+
+  render: function() {
+    const union = this.getUnion();
+    if (!union) return;
+
+    const { spouse_r, child_r, angle, child_angle, max_children } = CONFIG.family;
+    const group = svgEl("g");
+    group.setAttribute("id", "family");
+    $('fanchart-content').append(group);
+
+    // Conjoint, avec le mariage dans la couronne interne
+    const r1 = CONFIG.a_r[0];
+    const r2 = r1 + spouse_r;
+    const a1 = 90 - angle / 2;
+    const a2 = 90 + angle / 2;
+    FanchartApp.renderMarriageSector(group, "F",
+      { r1: r1, r2: r2, a1: a1, a2: a2, delta: 0, inverted: true }, union.spouse);
+    this.renderPerson(group, "P", r1 + 10, r2, a1, a2, union.spouse, 'C3');
+    const modFam = union.spouse.mod_fam && `m=MOD_FAM&${union.spouse.mod_fam}`;
+    if (union.spouse.fn === "?" && modFam) {
+      SVGRenderer.drawAddLink(group, r1 + 10, r2, a1, a2, modFam, t('modify_family'));
+    }
+    if (this.unionIndex > 0) {
+      this.renderArrow(group, r1, r2, a2, 1, t('previous_spouse'), () => this.showUnion(this.unionIndex - 1));
+    }
+    if (this.unionIndex < this.unions.length - 1) {
+      this.renderArrow(group, r1, r2, a1, -1, t('next_spouse'), () => this.showUnion(this.unionIndex + 1));
+    }
+
+    // Enfants de gauche à droite, donc par angles décroissants, puis une case
+    // vide pour les magiciens s'il reste de la place
+    const shown = this.getChildren(union);
+    const addable = modFam && shown.length < max_children;
+    const slots = shown.length + (addable ? 1 : 0);
+    const r3 = r2 + child_r;
+    const step = Math.min(child_angle, angle / slots);
+    let end = 90 + slots * step / 2;
+    shown.forEach((child, index) => {
+      // Le contour d'abord : au-dessus, il capterait le survol
+      SVGRenderer.drawContour(group, r2, r3, end - step, end);
+      const g = this.renderPerson(group, "C" + index, r2, r3, end - step, end, child, 'R3');
+      this.renderMark(g, r3 + 6, end - step + 1, end - 1, child);
+      end -= step;
+    });
+    if (addable) {
+      SVGRenderer.drawAddLink(group, r2, r3, end - step, end, modFam, t('add_child'));
+    }
+    const last = union.children.length - max_children;
+    if (this.firstChild > 0) {
+      this.renderArrow(group, r2, r3, a2, 1, t('previous_children'),
+        () => this.showChildren(Math.max(0, this.firstChild - max_children)));
+    }
+    if (this.firstChild < last) {
+      this.renderArrow(group, r2, r3, a1, -1, t('next_children'),
+        () => this.showChildren(Math.min(last, this.firstChild + max_children)));
+    }
+  },
+
+  // Mêmes couches qu'un ancêtre : fond, texte, zone d'interaction, symbole
+  renderPerson: function(group, id, r1, r2, a1, a2, person, mode) {
+    const g = svgEl("g");
+    g.setAttribute("id", "S" + id);
+    group.append(g);
+
+    SVGRenderer.drawPie(g, r1, r2, a1, a2, person, { type: 'person', isBackground: true });
+    if (person.fn !== "?") {
+      // Sous le centre, le prénom est du côté du centre et se lit de gauche à droite
+      const sector = mode === 'C3' ? { r1: r2, r2: r1, a1: a2, a2: a1 } : { r1: r1, r2: r2, a1: a1, a2: a2 };
+      TextRenderer.drawText(g, mode, { ...sector, sosa: id, p: person });
+    }
+    SVGRenderer.drawPie(g, r1, r2, a1, a2, person, { type: 'person' });
+    // On peut toujours recentrer sur eux, même sans parents : ils ont une famille
+    SVGRenderer.drawParentIndicator(g, r1, a1, a2, id, { ...person, has_parents: true });
+    return g;
+  },
+
+  /**
+   * Trait sous un enfant, comme les puces de la fratrie (li_mark) : la couleur
+   * donne le sexe ; double sans union, plein avec union, un point clair au
+   * milieu quand elle est sans enfant.
+   */
+  renderMark: function(g, r, a1, a2, child) {
+    const arc = (radius, width) => {
+      const p1 = polarToCartesian(radius, a1);
+      const p2 = polarToCartesian(radius, a2);
+      const path = svgEl("path");
+      path.setAttribute("d", `M ${p1.x},${p1.y} A ${radius} ${radius} 0 0 1 ${p2.x},${p2.y}`);
+      path.setAttribute("class", `mark mark-sex-${child.sex}`);
+      path.style.strokeWidth = width;
+      g.append(path);
+    };
+
+    if (!child.nb_families) {
+      arc(r - 2, 2);
+      arc(r + 2, 2);
+      return;
+    }
+    arc(r, 6);
+    if (!child.nb_children) {
+      const dot = svgEl("circle");
+      const middle = polarToCartesian(r, (a1 + a2) / 2);
+      dot.setAttribute("cx", middle.x);
+      dot.setAttribute("cy", middle.y);
+      dot.setAttribute("r", 2);
+      dot.setAttribute("class", "mark-dot");
+      g.append(dot);
+    }
+  },
+
+  // Flèche le long du bord d'un anneau ; direction : 1 à gauche, -1 à droite
+  renderArrow: function(group, r1, r2, edge, direction, label, onclick) {
+    const g = svgEl("g");
+    g.setAttribute("class", "family-arrow link");
+    g.setAttribute("transform", `translate(${center_x} ${center_y}) rotate(${edge})`);
+    g.onclick = onclick;
+
+    const band = svgEl("rect");
+    band.setAttribute("x", r1 + 4);
+    band.setAttribute("y", direction > 0 ? 3 : -19);
+    band.setAttribute("width", r2 - r1 - 8);
+    band.setAttribute("height", 16);
+    band.setAttribute("rx", 3);
+
+    const x = (r1 + r2) / 2;
+    const chevron = svgEl("path");
+    chevron.setAttribute("d", `M ${x - 6},${direction * 8} L ${x},${direction * 14} L ${x + 6},${direction * 8}`);
+
+    const title = svgEl("title");
+    title.textContent = label;
+    g.append(band, chevron, title);
+    group.append(g);
+  },
+
+  showUnion: function(index) {
+    this.unionIndex = index;
+    this.showChildren(0);
+  },
+
+  // Redessine la seule famille : la vue et les ancêtres ne bougent pas
+  showChildren: function(first) {
+    this.firstChild = first;
+    LocationDataBuilder.buildCompleteLocationData();
+    $("family").remove();
+    this.render();
+    FanchartApp.refreshTools();
+  }
+};
+
 // ========== Application principale ==========
 const FanchartApp = {
   window_w: 0,
@@ -4542,10 +5038,19 @@ const FanchartApp = {
     tool = state.tool;
     sortMode = state.sortMode;
     showEvents = state.showEvents;
+    AgeHighlighter.showAlive = state.showAlive;
+    if (tool === 'age') {
+      AgeHighlighter.lockedId = $('age-legend').querySelector(`#${CSS.escape(state.lock)}`)?.id || null;
+    } else {
+      PlacesHighlighter.state.lockedEvent = state.lockedEvent;
+      PlacesHighlighter.state.lockedPlace = state.lockedEvent ? null : state.lock;
+    }
     isCircularMode = state.isCircular;
     current_angle = state.angle;
     lineLayout = state.lineLayout;
     implexMode = state.implexMode;
+    FamilyRenderer.visible = state.family;
+    FamilyRenderer.initialize();
 
     this.applyInitialBodyClass();
     this.calculateDimensions();
@@ -4569,14 +5074,14 @@ const FanchartApp = {
       if (circularBtn) circularBtn.classList.add('active');
     }
 
+    FontManager.initialize();
+
     // INITIALISATION DES ÉVÉNEMENTS
     DOMCache.preload();
     this.initializeEvents();
     this.initializeAngleEvents();
     ColorManager.initializeColorEvents();
-    if ($('age-legend')) {
-      AgeHighlighter.initialize();
-    }
+    AgeHighlighter.initialize();
 
     // RENDU ET FINALISATION
     this.renderFanchart();
@@ -4584,6 +5089,7 @@ const FanchartApp = {
     this.applyInitialState();
     PlacesHighlighter.restoreLock();
     UIManager.addNavigationHelp();
+    PrintManager.initialize(state.printFormat);
     this.fitScreen();
   },
 
@@ -4599,15 +5105,12 @@ const FanchartApp = {
   },
 
   processAncestorData: function() {
-    // Vue d'ensemble claire : on voit immédiatement les étapes du traitement
-    const ancestorKeys = Object.keys(ancestor);
-
-    ancestorKeys.forEach(key => {
-      const person = ancestor[key];
-
-      // Chaque transformation a sa propre fonction dédiée
-      this.cleanPersonPlaces(person, key);
-      this.cleanPersonDates(person, key);
+    [ancestor, spouses, children].forEach(group => {
+      Object.values(group).forEach(person => {
+        // Chaque transformation a sa propre fonction dédiée
+        this.cleanPersonPlaces(person);
+        this.cleanPersonDates(person);
+      });
     });
 
     // Après le nettoyage, mettre à jour les flags globaux
@@ -4615,13 +5118,13 @@ const FanchartApp = {
   },
 
   // Nettoyage des lieux
-  cleanPersonPlaces: function(person, key) {
+  cleanPersonPlaces: function(person) {
     Events.types.forEach(eventType => {
       const placeField = Events.place(eventType); // 'birth_place', etc.
       const flagName = Events.flagProp(eventType); // 'has_b', etc.
 
       if (person[placeField] !== undefined) {
-        ancestor[key][placeField] = this.cleanPlaceName(person[placeField]);
+        person[placeField] = this.cleanPlaceName(person[placeField]);
         window[flagName] = true;
       }
     });
@@ -4634,13 +5137,13 @@ const FanchartApp = {
   },
 
   // Fonction dédiée au nettoyage des dates
-  cleanPersonDates: function(person, key) {
+  cleanPersonDates: function(person) {
     if (person.dates !== undefined) {
       // Chaînage des transformations de manière claire
       let cleanedDates = person.dates;
       cleanedDates = this.removeHtmlTags(cleanedDates);
       cleanedDates = this.abbreviateCirca(cleanedDates);
-      ancestor[key].dates = cleanedDates;
+      person.dates = cleanedDates;
     }
   },
 
@@ -4696,6 +5199,14 @@ const FanchartApp = {
   },
 
   updateButtonStates: function() {
+    const familyButton = $("b-family");
+    if (familyButton) {
+      const available = FamilyRenderer.isAvailable();
+      familyButton.disabled = !available;
+      familyButton.classList.toggle("disabled", !available);
+      familyButton.classList.toggle("active", available && FamilyRenderer.visible);
+    }
+
     // Gestion du bouton implexes
     const implexButton = $("b-implex");
     if (implexButton) {
@@ -4724,10 +5235,34 @@ const FanchartApp = {
     }
   },
 
+  // Taille du SVG et position du centre pour un nombre de générations
+  getChartSize: function(generations) {
+    const margin = CONFIG.svg_margin;
+    // En mode circulaire, un anneau de moins : les parents sont au centre
+    const rings = isCircularMode ? generations : generations + 1;
+    let max_r = 0;
+    for (let i = 0; i < rings; i++) {
+      max_r += CONFIG.a_r[i] || CONFIG.a_r[CONFIG.a_r.length - 1];
+    }
+
+    if (isCircularMode) {
+      const center = max_r + margin;
+      return { width: 2 * center, height: 2 * center, x: center, y: center };
+    }
+
+    // Sous le centre : le cercle central, les bords de l'ouverture ou la famille
+    const family = FamilyRenderer.getExtent();
+    const edges = Math.round(max_r * Math.sin(Math.PI / 360 * (current_angle - 180)));
+    const x = Math.max(max_r, family.width) + margin;
+    const below = Math.max(CONFIG.a_r[0], edges, family.height);
+    return { width: 2 * x, height: max_r + below + 2 * margin, x: x, y: max_r + margin };
+  },
+
   calculateDimensions: function() {
     // Calculer max_gen depuis ancestor
     var ak = Object.keys(ancestor);
-    max_gen_loaded = Math.trunc(Math.log(Number(ak[ak.length-1].replace(/^S/, "")))/Math.log(2));
+    max_gen_loaded = Math.min(CONFIG.a_r.length - 1,
+      Math.trunc(Math.log2(Number(ak[ak.length-1].replace(/^S/, "")))));
 
     if (typeof max_gen === 'undefined') {
       max_gen = max_gen_loaded;
@@ -4737,64 +5272,11 @@ const FanchartApp = {
       URLManager.updateCurrentURL();
     }
 
-    // Calculer max_r avec validation
-    let max_r = 0;
-    let rings = max_gen + 1;
-
-    // En mode circulaire, on a un anneau de moins car les parents sont au centre
-    if (isCircularMode) {
-      rings += -1;
-    }
-
-    for (let i = 0; i < rings; i++) {
-      max_r += CONFIG.a_r[i] || CONFIG.a_r[CONFIG.a_r.length - 1];
-    }
-
-    if (isNaN(max_r) || max_r <= 0) {
-      console.error("max_r invalide:", max_r);
-      max_r = 300;
-    }
-
-    // Définir les dimensions du SVG avec validation
-    const margin = CONFIG.svg_margin;
-
-    if (isCircularMode) {
-      // Mode circulaire : même logique que le 359° mais avec un cercle complet
-      // Le viewBox est carré, mais on le positionne comme un éventail large
-      const size = 2 * (max_r + margin);
-      svg_w = size;
-      svg_h = size;
-      center_x = size / 2;
-      center_y = size / 2;
-    } else {
-      // Calcul standard pour tous les angles
-      center_x = max_r + margin;
-      center_y = max_r + margin;
-      svg_w = 2 * center_x;
-
-      if (current_angle === 180) {
-        // Demi-cercle : hauteur réduite, le centre est positionné en haut
-        // MAIS le cercle S1 dépasse vers le bas de CONFIG.a_r[0]
-        svg_h = max_r + CONFIG.a_r[0] + 2 * margin; // Ajouter le rayon du cercle central
-      } else if (current_angle <= 270) {
-        center_y = max_r + margin;
-        // Angles standard : calcul avec extension
-        const halfAngleRad = Math.PI/180 * (current_angle - 180) / 2;
-        const extraHeight = Math.max(CONFIG.a_r[0], Math.round(max_r * Math.sin(halfAngleRad)));
-        svg_h = 2 * margin + max_r + extraHeight;
-      } else {
-        // Angles > 270° : hauteur complète nécessaire
-        svg_h = 2 * (max_r + margin);
-      }
-    }
-
-    if (isNaN(svg_w) || isNaN(svg_h) || svg_w <= 0 || svg_h <= 0) {
-      console.error("Dimensions SVG calculées invalides:", { svg_w, svg_h, max_r, center_x, center_y });
-      svg_w = 800;
-      svg_h = 600;
-      center_x = svg_w / 2;
-      center_y = svg_h / 2;
-    }
+    const size = this.getChartSize(max_gen);
+    svg_w = size.width;
+    svg_h = size.height;
+    center_x = size.x;
+    center_y = size.y;
 
     // Dimensions de la fenêtre avec limitation pour la liste des lieux
 
@@ -4884,6 +5366,7 @@ const FanchartApp = {
       // Mode éventail normal
       this.renderCenterPerson();
       this.renderAncestorsByGeneration();
+      FamilyRenderer.render();
     }
 
     this.updateButtonStates();
@@ -4911,9 +5394,6 @@ const FanchartApp = {
       const lastSosa  = Math.pow(2, gen) - 1;
 
       for (let sosa = firstSosa; sosa <= lastSosa; sosa++) {
-        const person = this.getEffectivePerson(sosa);
-        if (!person) continue;
-
         const slot = SVGGeometry.getSectorSlot(sosa, gen, mirror);
         const angle = firstAngle + slot * delta;
 
@@ -4925,11 +5405,25 @@ const FanchartApp = {
           mirrored: SVGGeometry.isMirroredCouple(sosa, gen, mirror)
         };
 
-        this.renderAncestorSector(sosa, pos, person);
+        const person = this.getEffectivePerson(sosa);
+        if (person) {
+          this.renderAncestorSector(sosa, pos, person);
+        } else if (sosa % 2 === 0) {
+          this.renderMissingParents(ancestor["S" + sosa / 2], pos);
+        }
       }
     }
 
     this.updateButtonStates();
+  },
+
+  // Magiciens : ajout des parents, dans les deux cases vides au-dessus d'un ancêtre
+  renderMissingParents: function(child, fatherPosition) {
+    if (!child?.add_par || child.fn === "?") return;
+    const target = renderContext.target || $('fanchart-content');
+    const { startAngle, endAngle } = SVGGeometry.getMarriageGeometry(fatherPosition);
+    SVGRenderer.drawAddLink(target, fatherPosition.r1, fatherPosition.r2, startAngle, endAngle,
+      `m=ADD_PAR&${child.add_par}`, `${t('add_parents')}${t('column')} ${plainText(`${child.fn} ${child.sn}`)}`);
   },
 
   initializeAngleEvents: function() {
@@ -4984,6 +5478,7 @@ const FanchartApp = {
     standard.setAttribute("y", center_y);
     target.append(standard);
 
+    TextRenderer.baseSize = parseFloat(getComputedStyle(standard).fontSize);
     const bbox = standard.getBBox();
     return {
       element: standard,
@@ -5085,8 +5580,8 @@ const FanchartApp = {
 
     // Résolution des implexes
     const implexInfo = this.handleImplex(sosa, person);
-    const actualPerson = implexInfo.person;
-    actualPerson.sosa = sosa;
+    // Copie : en mode complet, la même fiche sert à plusieurs Sosa
+    const actualPerson = { ...implexInfo.person, sosa: sosa };
 
     // Calculer la géométrie spécifique à cette personne
     const personGeom = SVGGeometry.getPersonGeometry(sosa, position);
@@ -5117,6 +5612,13 @@ const FanchartApp = {
     // Indicateur de navigation
     SVGRenderer.drawParentIndicator(personGroup, personGeom.innerRadius,
       personGeom.startAngle, personGeom.endAngle, sosa, actualPerson);
+
+    // Parent inconnu d'un couple existant
+    const modFam = ancestor["S" + fatherSosa]?.mod_fam;
+    if (actualPerson.fn === "?" && modFam) {
+      SVGRenderer.drawAddLink(personGroup, personGeom.innerRadius, personGeom.outerRadius,
+        personGeom.startAngle, personGeom.endAngle, `m=MOD_FAM&${modFam}`, t('modify_family'));
+    }
 
     return personGroup;
   },
@@ -5163,8 +5665,10 @@ const FanchartApp = {
       }
 
       const textRadius = (marriageGeometry.innerRadius + marriageGeometry.outerRadius) / 2;
+      const angles = [marriageGeometry.startAngle, marriageGeometry.endAngle];
+      if (position.inverted) angles.reverse();
       TextRenderer.drawMarriageDate(marriageGroup, fatherSosa, textRadius,
-        marriageGeometry.startAngle, marriageGeometry.endAngle, person.marriage_date, marriageTextClasses);
+        ...angles, person.marriage_date, marriageTextClasses);
     }
 
     // Métadonnée lieu
@@ -5226,9 +5730,6 @@ const FanchartApp = {
   },
 
 reRenderWithCurrentGenerations: function() {
-    if (max_gen > LocationDataBuilder._generationCache.size) {
-      LocationDataBuilder.clearCache();
-    }
     DOMCache.invalidate();
     this.calculateDimensions();
     LocationDataBuilder.buildCompleteLocationData(max_gen);
@@ -5237,22 +5738,25 @@ reRenderWithCurrentGenerations: function() {
     this.renderFanchart();
 
     ImplexResolver.initialize();
-
-    if (document.body.classList.contains('age')) {
-      AgeHighlighter.analyzeAndHideEmptyCategories();
-    }
-    if (document.querySelector('.places-panel')) {
-      PlacesInterface.generatePlacesList();
-      PlacesInterface.updateSummarySection();
-      PlacesPanelControls.initialize();
-      PlacesInterface.setupEventListeners();
-      PlacesHighlighter.setupEventHandlers();
-      PlacesHighlighter.restoreLock();
-    }
+    this.refreshTools();
 
     this.fitScreen();
     this.updateButtonStates();
     this.updateGenerationTitle();
+    if ($("print-panel")?.hidden === false) PrintManager.refresh();
+  },
+
+  // Accorde la légende des âges et le panneau des lieux aux personnes affichées
+  refreshTools: function() {
+    if (document.body.classList.contains('age')) {
+      AgeHighlighter.refresh();
+    }
+    if (document.querySelector('.places-panel')) {
+      PlacesInterface.generatePlacesList();
+      PlacesInterface.updateSummarySection();
+      PlacesPanelControls.filterPlaces(document.querySelector('.search-input').value);
+      PlacesHighlighter.restoreLock();
+    }
   },
 
   initializeEvents: function() {
@@ -5265,6 +5769,8 @@ reRenderWithCurrentGenerations: function() {
     // Drag (clic gauche) + Rotation (clic droit, mode circulaire seulement)
     // États des interactions
     let dragState = false;
+    let dragStart = null;
+    let dragged = false;
     let rotateState = false;
     let lastMouseAngle = 0;
 
@@ -5286,6 +5792,8 @@ reRenderWithCurrentGenerations: function() {
 
     fanchart.addEventListener('mousedown', (e) => {
       e.preventDefault();
+      dragged = false;
+      dragStart = { x: e.clientX, y: e.clientY };
       if ((e.button === 2 || (e.button === 0 && e.shiftKey)) && isCircularMode) {
         // Clic droit (mode circulaire seulement) : rotation (également avec shift+clic droit pour macOS)
         rotateState = true;
@@ -5310,6 +5818,7 @@ reRenderWithCurrentGenerations: function() {
     fanchart.addEventListener('mousemove', (e) => {
       if (dragState) {
         e.preventDefault();
+        dragged ||= Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 4;
         this.set_svg_viewbox(
           svg_viewbox_x - Math.round(e.movementX * svg_viewbox_w / this.window_w),
           svg_viewbox_y - Math.round(e.movementY * svg_viewbox_h / this.window_h),
@@ -5324,6 +5833,14 @@ reRenderWithCurrentGenerations: function() {
         applyRotation();
       }
     });
+
+    // Relâcher un glissement au-dessus d'un symbole ou d'un lien n'est pas un clic
+    fanchart.addEventListener('click', (e) => {
+      if (dragged) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
 
     // Désactiver le menu contextuel sur le SVG (pour permettre le clic droit)
     fanchart.addEventListener('contextmenu', (e) => {
@@ -5345,17 +5862,13 @@ reRenderWithCurrentGenerations: function() {
         showBtn.style.display = "none";
       };
     }
-    $("b-help").onclick = function() {
-      const helpPanel = $('navigation-help');
-      if (helpPanel) {
-        const isVisible = helpPanel.style.display !== 'none';
-        helpPanel.style.display = isVisible ? 'none' : 'block';
-        this.classList.toggle("active", !isVisible);
-      }
-    };
+    $("b-help").onclick = () => UIManager.togglePopup('navigation-help');
     $("b-home").onclick = function() {
       window.location = this.getAttribute("data-url");
     };
+    document.querySelectorAll('.b-person').forEach(button => {
+      button.onclick = () => UIManager.openPersonPicker();
+    });
     $("b-rng").onclick = function() {
       const url = this.getAttribute("data-url");
       if (url) { window.location = url; }
@@ -5370,6 +5883,11 @@ reRenderWithCurrentGenerations: function() {
     };
     $("b-zoom-out").onclick = () => {
       this.zoom(this.window_w / 2, this.window_h / 2, this.zoom_factor, -1);
+    };
+    $("b-family").onclick = () => {
+      FamilyRenderer.visible = !FamilyRenderer.visible;
+      this.reRenderWithCurrentGenerations();
+      URLManager.updateCurrentURL();
     };
     $("b-gen-add").onclick = () => {
       if (this.disabled) return;
@@ -5411,20 +5929,6 @@ reRenderWithCurrentGenerations: function() {
       FanchartApp.reRenderWithCurrentGenerations();
       URLManager.updateCurrentURL();
     };
-    $("font-selector").onchange = function() {
-      const fanchart = $("fanchart");
-
-      ['mono', 'serif', 'large', 'readable'].forEach(cls => {
-        fanchart.classList.remove(cls);
-      });
-
-      if (this.value) {
-        fanchart.classList.add(this.value);
-      }
-
-      // Mettre à jour l'URL si nécessaire
-      // URLManager.updateCurrentURL();
-    };
 
   },
 
@@ -5435,9 +5939,7 @@ reRenderWithCurrentGenerations: function() {
       const ageButton = $("b-age");
       if (ageButton) ageButton.classList.add("active");
 
-      if ($('age-legend')) {
-        AgeHighlighter.analyzeAndHideEmptyCategories();
-      }
+      AgeHighlighter.refresh();
     } else if (tool === "place") {
       // Mode place activé explicitement dans l'URL
       document.body.className = "place";

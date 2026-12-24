@@ -132,10 +132,12 @@ val compare_after_particle : Re.re -> string -> string -> int
     particles. *)
 
 val rm : string -> unit
-(** [rm fname] Remove [fname]. If [fname] does not exists, do nothing. *)
+(** [rm fname] Remove [fname]. If [fname] does not exists, do nothing. On
+    Windows, tried again for a second while another program holds the file. *)
 
 val mv : string -> string -> unit
-(** [mv src dst] Move [src] to [dst]. If [src] does not exists, do nothing. *)
+(** [mv src dst] Move [src] to [dst]. If [src] does not exists, do nothing.
+    Tried again as {!rm}. *)
 
 val string_of_int_sep : string -> int -> string
 (** [string_of_int_sep "," 1000000] is ["1,000,000"] *)
@@ -182,9 +184,6 @@ val list_replace : 'a -> 'a -> 'a list -> 'a list
 (** [list_replace old_v new_v list] Return the same list as [list] were the
     first occurence of [old_v] has been replaced by [new_v]. If [old_v] is
     unbound, the list is returned unchanged. *)
-
-val list_ref_append : 'a list ref -> 'a -> unit
-(** [list_ref_append tl hd] Add [hd] at the beginning of [tl] ref. *)
 
 val input_file_ic : in_channel -> string
 (** Read the content of a file. Starts from the position where it is when

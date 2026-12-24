@@ -154,17 +154,6 @@ val note :
 (** [note conf base env str] Interprets wiki syntax in a "note" context:
     - [env] is available during [str] interpretation *)
 
-val person_note :
-  Config.config ->
-  Geneweb_db.Driver.base ->
-  Geneweb_db.Driver.person ->
-  string ->
-  Adef.safe_string
-(** [person_note conf base person str] Interprets wiki syntax in a "note"
-    context:
-    - env is available during [str] interpretation with [i] variable bound to
-      person image *)
-
 val source_note_with_env :
   Config.config ->
   Geneweb_db.Driver.base ->
@@ -180,7 +169,7 @@ val wiki_of_source :
   always_show_link:bool ->
   Geneweb_db.Driver.person ->
   string ->
-  string
+  Adef.safe_string
 (** [wiki_of_source conf base ~always_show_link p s] renders source string [s]
     to HTML in the "NOTES" wiki context, marking links to non-public persons;
     [p] provides the [%i]/[%k] macro env and the person-existence check. *)
@@ -232,6 +221,9 @@ val json_gallery_items_for_key :
     map contains person [key]. *)
 
 val safe_gallery : Config.config -> Geneweb_db.Driver.base -> string -> string
+(** The JSON of a gallery for its viewer: the wiki syntax of the texts ([alt],
+    [title], [desc], [chronicle], [label]) is rendered as safe HTML and the
+    script URLs are removed. The other fields stay as typed. *)
 
 val linked_page_add :
   Config.config ->

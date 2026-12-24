@@ -11,13 +11,16 @@
  * Server protocol (JSON-RPC 2.0, positional params):
  *   info   ()                      → [[index_name, count], ...]
  *   lookup (index, query, size)    → [string, ...]   (flat, may contain duplicates)
- * Index names are the dictionary file basenames, e.g. "roglo_fnames".
+ * Index names are the dictionary file basenames, e.g. "roglo_fnames". An entry
+ * may be followed by a tab and the number of its records in the base (places):
+ * the most used come first, and this number is shown at their end.
  *
  * Results are split client-side into three columns:
  *   prefix   : the entry starts with the query
- *   internal : the entry contains the query elsewhere
+ *   internal : the entry contains the query, or all its words, elsewhere
  *   fuzzy    : everything else (approximate matches)
- * Matching ignores case and diacritics.
+ * Matching ignores case and diacritics; ligatures read as two letters,
+ * hyphens and apostrophes as spaces, as in the index of the server.
  *
  * ---------------------------------------------------------------------------
  * Usage from a GeneWeb template (self-configuring):
@@ -39,6 +42,15 @@
  *                       and with an empty term searches them alone
  *   below(input)        element the dropdown opens under (default: input)
  *   pick(input, value)  set the value chosen (default: replaces the value)
+ *   suggest(term, input)  entries { value, match, note } listed besides those
+ *                       of the index: match, when set, is the text sorting it
+ *                       in the columns, and note is shown after it
+ *   mark(value, input)  the value gets a tick, and comes first in its column
+ *   note(value)         text shown after an entry
+ *   detail(value)       text of a few lines shown in the footer for the entry
+ *                       selected
+ *   autocomplete        "off": the browser does not list the values typed
+ *                       before under the dropdown
  *
  * Fallback hook for when the server is unreachable or goes away:
  *
@@ -65,7 +77,7 @@
     indexMap: {},
     // Datalist id → adapter of the fields using it (see above)
     adapters: {},
-    // Local mode, instead of the RPC server: index name → Promise of string[]
+    // Local mode, instead of the RPC server: index name → Promise of its lines
     load: null,
     inputSelector: 'input[list], textarea[list]',
     minChars: 2,
@@ -74,11 +86,11 @@
     connectTimeout: 1500,
     requestTimeout: 5000,
     maxReconnect: 1,
-    // "off" is ignored by browser address autofill; a valid non-address
-    // token keeps the browser's own popup away from the dropdown
+    // The address autofill of browsers ignores "off" but not this token; they
+    // still list the values typed before
     autocompleteToken: 'one-time-code',
     labels: { prefix: 'starts with', internal: 'contains', fuzzy: 'approximate' },
-    hints: { navigate: 'navigate', page: 'scroll', columns: 'columns', select: 'select', close: 'close' },
+    hints: { navigate: 'navigate', page: 'scroll', select: 'select', close: 'close' },
     result: 'result',
     results: 'results',
     onSelect: null,
@@ -86,11 +98,11 @@
   };
 
   // Column definitions: order matters, the first test that passes wins.
-  // Tests receive folded (lower-case, diacritic-free) strings.
+  // Tests receive the folded entry and query, and the words of the query.
   const COLUMNS = [
     // A place with a subplace starts with it: "[rue du Port] - Granville"
     { key: 'prefix',   test: (entry, q) => entry.startsWith(q) || entry.startsWith('[' + q) },
-    { key: 'internal', test: (entry, q) => entry.includes(q) },
+    { key: 'internal', test: (entry, q, words) => hasWords(entry, words) },
     { key: 'fuzzy',    test: () => true }
   ];
 
@@ -105,16 +117,31 @@
   // ==========================================================================
 
   const COMBINING = /[\u0300-\u036f]/g;
+  // Letters that NFD leaves whole, read as in the index of the server (Unidecode)
+  const WHOLE = { œ: 'oe', æ: 'ae', ß: 'ss', ø: 'o', ł: 'l', đ: 'd' };
+  // Spaces, apostrophes and hyphens, whatever their typography
+  const SEPARATOR = /[\s'\u02bb\u02bc\u2010-\u2015\u2018\u2019-]/g;
 
-  /** Lower-case and strip diacritics: "Éric" → "eric". */
+  /** Comparison form: "Éric" → "eric", "L’Haÿ-les-Roses" → "l hay les roses". */
   function fold(s) {
-    return s.normalize('NFD').replace(COMBINING, '').toLowerCase();
+    return s.normalize('NFD').replace(COMBINING, '').toLowerCase()
+      .replace(/[œæßøłđ]/g, c => WHOLE[c]).replace(SEPARATOR, ' ');
+  }
+
+  /** The words of a folded query. */
+  function wordsOf(q) {
+    return q.split(' ').filter(Boolean);
+  }
+
+  /** A folded entry holds every word, in any order. */
+  function hasWords(entry, words) {
+    return words.length > 0 && words.every(w => entry.includes(w));
   }
 
   /**
    * Fold a string and keep, for each code unit of the result, the index of
    * the original character it came from. Needed because folding can change
-   * the length ("İ" → "i̇", decomposed input, …), so positions found in the
+   * the length ("Œ" → "oe", decomposed input, …), so positions found in the
    * folded string cannot be used directly on the original.
    */
   function foldWithMap(text) {
@@ -131,16 +158,27 @@
     return { folded, map };
   }
 
-  /** Deduplicate a flat result list and split it into COLUMNS. */
-  function classify(values, query) {
+  /** The entry of a line of an index, and the number of its records if any. */
+  function entryOf(line) {
+    const [value, records] = line.split('\t');
+    return { value, records: +records || 0 };
+  }
+
+  /**
+   * Deduplicate a flat result list and split it into COLUMNS, the entries of
+   * the adapter answering the query by another text (match) before the values
+   * marked, and these before the others.
+   */
+  function classify(values, query, marked = () => false, extra = new Map()) {
     const q = fold(query);
+    const rank = new Map([...values, ...extra.keys()].filter(v => typeof v === 'string')
+      .map(v => [v, extra.get(v)?.match ? 0 : marked(v) ? 1 : 2]));
+    values = [...rank.keys()].sort((a, b) => rank.get(a) - rank.get(b));
+    const words = wordsOf(q);
     const cols = COLUMNS.map(() => []);
-    const seen = new Set();
     for (const v of values) {
-      if (typeof v !== 'string' || seen.has(v)) continue;
-      seen.add(v);
-      const f = fold(v);
-      cols[COLUMNS.findIndex(c => c.test(f, q))].push(v);
+      const f = fold(extra.get(v)?.match || v);
+      cols[COLUMNS.findIndex(c => c.test(f, q, words))].push(v);
     }
     return cols;
   }
@@ -155,8 +193,10 @@
       frag.append(text);
       return frag;
     }
+    let last = at + q.length;
+    while (map[last] === map[last - 1]) last++;   // a ligature is marked whole
     const start = map[at];
-    const end = map[at + q.length];
+    const end = map[last];
     const mark = el('span', 'gw-ac-match', text.slice(start, end));
     frag.append(text.slice(0, start), mark, text.slice(end));
     return frag;
@@ -322,10 +362,10 @@
   // ==========================================================================
 
   class LocalClient {
-    /** load(index) resolves to the entries of that index. */
+    /** load(index) resolves to the lines of that index. */
     constructor(load) {
       this.load = load;
-      this.lists = new Map();   // index → Promise of [{ value, folded }]
+      this.lists = new Map();   // index → Promise of [{ line, folded, records }]
       this.onclose = null;
     }
 
@@ -338,14 +378,18 @@
     async lookup(index, query, size) {
       if (!this.lists.has(index)) {
         this.lists.set(index, Promise.resolve(this.load(index))
-          .then(values => values.map(value => ({ value, folded: fold(value) }))));
+          .then(lines => lines.map(line => {
+            const { value, records } = entryOf(line);
+            return { line, folded: fold(value), records };
+          }).sort((a, b) => b.records - a.records)));
       }
       const q = fold(query);
-      const words = q.split(/\s+/);
+      const words = wordsOf(q);
+      if (!words.length) return [];
       const prefix = [], internal = [];
       for (const e of await this.lists.get(index)) {
-        if (e.folded.startsWith(q)) { if (prefix.length < size) prefix.push(e.value); }
-        else if (internal.length < size && words.every(w => e.folded.includes(w))) internal.push(e.value);
+        if (e.folded.startsWith(q)) { if (prefix.length < size) prefix.push(e.line); }
+        else if (internal.length < size && hasWords(e.folded, words)) internal.push(e.line);
       }
       return prefix.concat(internal);
     }
@@ -384,15 +428,19 @@
       });
 
       const hints = el('span', 'gw-ac-hints');
-      [['↑↓', opts.hints.navigate], ['PgUp PgDn', opts.hints.page], ['←→', opts.hints.columns],
+      [['↑↓←→', opts.hints.navigate], ['PgUp PgDn', opts.hints.page],
        ['Enter', opts.hints.select], ['Esc', opts.hints.close]].forEach(([key, text]) => {
         const hint = el('span', 'gw-ac-hint');
         hint.append(el('kbd', null, key), ' ' + text);
         hints.append(hint);
       });
-      this.info = el('span', 'gw-ac-info');
+      // The details of the entry selected, on a line of their own
+      this.info = el('div', 'gw-ac-info');
+      this.total = el('span', 'gw-ac-total');
+      const keys = el('div', 'gw-ac-keys');
+      keys.append(hints, this.total);
       const footer = el('div', 'gw-ac-footer');
-      footer.append(hints, this.info);
+      footer.append(this.info, keys);
 
       this.el.append(grid, footer);
       document.body.append(this.el);
@@ -405,9 +453,16 @@
         const item = e.target.closest('.gw-ac-item');
         if (item && this.field) this.field.select(item.dataset.value);
       };
-      this._onMouseOver = e => {
-        const item = e.target.closest('.gw-ac-item');
-        if (item) this._mark(+item.dataset.col, +item.dataset.row);
+      // Only a move of the mouse selects an entry, not the menu opening or
+      // scrolling under a still one, which some browsers tell as a move too
+      this._onMouseMove = e => {
+        const at = e.screenX + ',' + e.screenY;
+        const still = !this.pointer || this.pointer === at;
+        this.pointer = at;
+        const item = !still && e.target.closest('.gw-ac-item');
+        if (!item || item.classList.contains('gw-ac-selected')) return;
+        this._mark(+item.dataset.col, +item.dataset.row);
+        this.byKeyboard = false;
       };
       this._onViewport = e => {
         if (e && e.target instanceof Node && this.el.contains(e.target)) return;
@@ -415,7 +470,7 @@
       };
       this.el.addEventListener('mousedown', this._onMouseDown);
       this.el.addEventListener('click', this._onClick);
-      this.el.addEventListener('mouseover', this._onMouseOver);
+      this.el.addEventListener('mousemove', this._onMouseMove);
       window.addEventListener('scroll', this._onViewport, true);
       window.addEventListener('resize', this._onViewport);
     }
@@ -449,6 +504,7 @@
     hide() {
       if (this.el.hidden) return;
       this.el.hidden = true;
+      this.width = 0;
       this._setExpanded(false);
       this.sel = { col: 0, row: -1 };
     }
@@ -470,7 +526,9 @@
       } else {
         row = Math.max(0, Math.min(lens[col] - 1, row + dy));
       }
+      this.pointer = null;
       this._mark(col, row);
+      this.byKeyboard = true;
     }
 
     /** Rows visible in the tallest list, minus one kept for context. */
@@ -501,9 +559,11 @@
       }
 
       const s = this.el.style;
-      const width = Math.min(Math.max(r.width, this.minWidth), vw - 2 * EDGE);
-      s.width = width + 'px';
-      s.left = Math.max(EDGE, Math.min(r.left, vw - width - EDGE)) + 'px';
+      // As wide as its entries, and no narrower while the text is typed
+      const max = vw - 2 * EDGE;
+      s.width = 'max-content';
+      s.maxWidth = max + 'px';
+      s.minWidth = Math.min(Math.max(r.width, this.minWidth, this.width || 0), max) + 'px';
 
       // Measure at the preferred size, then fit to the space available
       this.cols.forEach(c => { c.list.style.maxHeight = LIST_MAX + 'px'; });
@@ -524,6 +584,10 @@
         s.bottom = 'auto';
         s.top = b.bottom + 'px';
       }
+
+      // Once the lists are capped: their scrollbars count in the width
+      const width = this.width = this.el.offsetWidth;
+      s.left = Math.max(EDGE, Math.min(r.left, vw - width - EDGE)) + 'px';
     }
 
     destroy() {
@@ -534,6 +598,8 @@
     }
 
     _render(columns, query) {
+      const { adapter, extra, records } = this.field;
+      const lang = document.documentElement.lang || undefined;
       let total = 0;
       columns.forEach((values, ci) => {
         const c = this.cols[ci];
@@ -545,6 +611,7 @@
           return;
         }
         const frag = document.createDocumentFragment();
+        const counted = values.some(v => records.get(v));
         values.forEach((v, ri) => {
           const li = el('li', 'gw-ac-item');
           li.id = 'gw-ac-opt-' + ci + '-' + ri;
@@ -552,13 +619,23 @@
           li.dataset.value = v;
           li.dataset.col = ci;
           li.dataset.row = ri;
-          li.append(highlight(v, query));
+          li.classList.toggle('gw-ac-marked', this.field.marked(v));
+          li.title = v;
+          const name = el('span', 'gw-ac-name');
+          name.append(highlight(v, query));
+          li.append(name);
+          const note = [extra.get(v)?.note, adapter.note?.(v)].filter(Boolean).join(' · ');
+          if (note) li.append(el('span', 'gw-ac-note', note));
+          if (counted) li.append(el('span', 'gw-ac-records', records.get(v)?.toLocaleString(lang)));
           frag.append(li);
         });
         c.list.replaceChildren(frag);
       });
-      this.info.textContent = this.resultLabel(total);
+      this.total.textContent = this.resultLabel(total);
+      this.info.hidden = !adapter.detail;
+      this.info.textContent = '';
       this.sel = { col: 0, row: -1 };
+      this.pointer = null;
     }
 
     _mark(col, row) {
@@ -569,7 +646,9 @@
       if (!li || !li.classList.contains('gw-ac-item')) return;
       li.classList.add('gw-ac-selected');
       if (li.scrollIntoView) li.scrollIntoView({ block: 'nearest' });
-      if (this.field) this.field.input.setAttribute('aria-activedescendant', li.id);
+      if (!this.field) return;
+      this.field.input.setAttribute('aria-activedescendant', li.id);
+      this.info.textContent = this.field.adapter.detail?.(li.dataset.value) ?? '';
     }
 
     _setExpanded(open) {
@@ -592,6 +671,8 @@
       this.datalistId = input.getAttribute('list');
       this.adapter = mgr.opts.adapters[this.datalistId] || {};
       this.cols = COLUMNS.map(() => []);
+      this.extra = new Map();     // entries of the adapter, by value
+      this.records = new Map();   // number of records, by value, 0 if unknown
       this.query = '';
       this.seq = 0;
       this.timer = null;
@@ -604,7 +685,7 @@
       // Disable the native datalist (restored by destroy)
       input.removeAttribute('list');
       if (this.datalistId) input.dataset.gwAcList = this.datalistId;
-      input.setAttribute('autocomplete', mgr.opts.autocompleteToken);
+      input.setAttribute('autocomplete', this.adapter.autocomplete || mgr.opts.autocompleteToken);
       input.setAttribute('role', 'combobox');
       input.setAttribute('aria-autocomplete', 'list');
       input.setAttribute('aria-expanded', 'false');
@@ -613,6 +694,7 @@
       this._handlers = {
         input:   () => this._onInput(),
         focus:   () => this._onFocus(),
+        click:   () => this._onClick(),
         blur:    () => { if (mgr.dropdown && mgr.dropdown.isFor(this)) mgr.dropdown.hide(); },
         keydown: e => this._onKeyDown(e)
       };
@@ -621,6 +703,11 @@
 
     hasResults() {
       return this.cols.some(c => c.length > 0);
+    }
+
+    /** The adapter gives a tick to a value. */
+    marked(value) {
+      return !!this.adapter.mark?.(value, this.input);
     }
 
     /** The text searched: the value, or the part of it the adapter names. */
@@ -639,9 +726,9 @@
     async search(query) {
       const seq = ++this.seq;
       const context = this._context();
-      let values;
+      let lines;
       try {
-        values = await this.mgr.lookup(this.indexName, context ? `${query} ${context}`.trim() : query);
+        lines = await this.mgr.lookup(this.indexName, context ? `${query} ${context}`.trim() : query);
       } catch (err) {
         if (seq === this.seq && this.mgr.state !== 'unavailable') {
           console.warn('[GW-AC] search failed for', this.indexName, '-', err.message);
@@ -651,7 +738,9 @@
       // Ignore replies to an older query, or for text that has changed since
       if (seq !== this.seq || this._term() !== query) return;
 
-      this.cols = classify(values, query);
+      this.extra = new Map((this.adapter.suggest?.(query, this.input) || []).map(e => [e.value, e]));
+      this.records = new Map(lines.map(entryOf).map(e => [e.value, e.records]));
+      this.cols = classify([...this.records.keys()], query, v => this.marked(v), this.extra);
       this.query = query;
       const dd = this.mgr.dropdown;
       if (!dd) return;
@@ -719,6 +808,13 @@
       }
     }
 
+    /** A click in a filled field lists the entries, as a native datalist. */
+    _onClick() {
+      const dd = this.mgr.dropdown;
+      const q = this._term();
+      if (dd && !dd.isFor(this) && this._searchable(q)) this.search(q);
+    }
+
     _onKeyDown(e) {
       const dd = this.mgr.dropdown;
       if (!dd) return;
@@ -766,7 +862,8 @@
           break;
         }
         case 'Tab': {
-          const v = dd.selectedValue();
+          // leaving the field does not take the entry under the mouse
+          const v = dd.byKeyboard ? dd.selectedValue() : undefined;
           if (v !== undefined) this.select(v);   // focus still moves on
           else dd.hide();
           break;

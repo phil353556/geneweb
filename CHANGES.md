@@ -70,6 +70,66 @@
 > that older files are still read; `gwu` writes the moved godparents as
 > witnesses `#godp`, and `gwb2ged` as `ASSO` with `RELA GODP`.
 
+## Security
+A review of `gwd` led to the fixes below. Every version published before
+7.1.0-beta3 is affected: a server open to the Internet must be updated.
+The changes that may need a new setting are listed in
+[Breaking changes](#breaking-changes).
+
+- A visitor could read files of the server through the parameters of a
+  page: text files with 7.0.0 to 7.1.0-beta2, and any file with an
+  extension, password files included, with a version built from `master`
+  since 6 September 2026. If such a version was open to visitors, change
+  the passwords, delete `cnt/gwd_secret_salt.txt` and restart `gwd`.
+- A visitor could take over the session of a wizard or a friend, since 4.07
+  (2002) at least: its token could be computed from the time of the login,
+  and behind a reverse proxy the address of the client did not protect it.
+  The tokens are now drawn from the secure generator of the system.
+- A visitor could read the birth and death dates of private persons in the
+  source of the cousins page (`m=C`), with a version built from `master`
+  since 10 May 2026. They are now sent only to the readers allowed to see
+  them.
+- `gwd` opens files only in the directories of the bases, of its assets
+  and of its plugins. The compiled lexicons are in `cnt` rather than in
+  the temporary directory.
+- After 10 failed logins from an address (or an IPv6 /64 network) within
+  15 minutes, its logins are refused until the oldest failure is 15
+  minutes old. The failures are logged, and kept in `cnt/login_failures`:
+  deleting this file lifts the refusals. The loopback address is not
+  limited.
+- An update sent to `gwd` from a page of another site is refused.
+- The passwords and the secret salt no longer appear in the log nor in
+  the configuration page, where `bulk_corrections` and `superwizard` are
+  also hidden from non-wizards. An older log may hold passwords.
+- `actlog`, `gwd_private.txt` and `trace_auth.txt` are readable only by
+  the account of `gwd`. The commands run by `gwd` no longer receive the
+  secret salt.
+- The images and captions of private persons, their names with
+  `hide_private_names` and their former revisions could be obtained by a
+  visitor in some cases. The images kept under the key of a person who is
+  no longer in the base are refused to visitors.
+- The content of a gallery with a `RESTRICT` header was sent to anyone by
+  `m=GALLERY&ajax=on`.
+- The cache files of the names, places, sources or occupations
+  (`datalist_xxx=1`) are sent only with the hash found in the pages.
+- With OpenID Connect and `--digest-password`, a base without password no
+  longer gives everybody the rights of a wizard.
+- With `--digest-password`, a captured request can no longer be replayed
+  for ever, nor for another page.
+- In CGI mode, the form digests use a secret salt, kept in
+  `cnt/gwd_secret_salt.txt` as in server mode.
+- Scripts can no longer be stored in a note, a source, a name, a gallery,
+  a message of the forum, the URL of an image or an image sent to the
+  carrousel, nor sent through the parameters of a page. The names of the
+  files of the carrousel no longer accept a path.
+- The headers of a request are limited to 256 KiB and, on Unix, to 10
+  seconds; a form without file is limited to 32 MiB, and a message to the
+  RPC server to 64 KiB.
+- Pages are sent with `X-Content-Type-Options` and `Referrer-Policy`, and
+  the ones of wizards with `X-Frame-Options: SAMEORIGIN`.
+- An unexpected error in a page is answered with an error 500 instead of
+  ending the worker, or `gwd` itself with `--n-workers 0`.
+
 ## Gwd
 - `max_anc_level`, `max_desc_level`, `max_anc_tree` and `max_desc_tree`
   bound the generations every tool shows, also when `v=` asks more (the
@@ -820,15 +880,12 @@
   (`names.*`, `strings.inx`, `base.inx`, `base.dat`), which hold no
   consanguinity: `gwc -cg` no longer writes them twice. The same holds for
   the renumbering of the keys by `gwc`, unless it rewrites links of notes.
-- The notes index of `m=NOTES_SEARCH` (`cache_files -notes`) stays usable
-  after `consang` or `gwfixbase`: it was outdated by any rewrite of the
-  `base` file, and the changes saved in gwd since it was built were
-  forgotten (`synchro_patches` removed). It now records the identity of
-  the base, in the new file `base_id`, renewed only when the persons and
-  families are numbered anew (`gwc`, `ged2gwb`, `gwgc`); a rewrite that
-  keeps their numbers keeps `base_id` and `synchro_patches`. A base
-  written by an earlier version gets its `base_id` at the next
-  `cache_files -notes`.
+- The file `synchro_patches`, rewritten in full at each save, is no longer
+  written: the notes index of `m=NOTES_SEARCH` reads the persons and families
+  modified since its build from `patches`. Run `cache_files -notes` again after
+  `gwc`, `gwgc` or `gwfixbase -apply`, which rewrite the base and say so when
+  the base has an index. `consang` does not write the base: it keeps the index
+  and may run before or after.
 - When keys are equal only with the current folding of the names, `gwc`
   links again with the former folding without saving nor checking the
   base of the first pass, which it rebuilt in full before.
@@ -883,6 +940,54 @@
   a value, they had no suggestions, a native datalist serving only an
   `<input>`. Enter choosing a suggestion in such a field no longer submits
   the form.
+- The autocompletion finds an entry whatever the typography typed:
+  `oeuilly` finds `Œuilly`, `saint malo` finds `Saint-Malo`, and the
+  straight and typographic apostrophes are the same. These entries were
+  missing without the RPC server, and listed as approximate with it.
+  Without it, the entries holding the words typed in another order or
+  apart (`granville port`) are listed too: they were counted but hidden.
+- The places of the base are suggested with the number of their records, the
+  most used first. Run `cache_files -pl` again to write these numbers, and
+  restart the RPC server.
+- The base variable `datalist_communes_fr=1` checks the places of the forms
+  against the communes of France: a place written as in the official list
+  turns green, a commune written otherwise (`St Malo`, `Paris XVI`, or
+  without its department) orange with its official name to choose below, and
+  any other place is left as it is. The year of the event counts: in 1980
+  `Paramé (Ille-et-Vilaine)` gives `Saint-Malo (Ille-et-Vilaine)`, and in 1900
+  `Nantes (Loire-Atlantique)` gives `Nantes (Loire-Inférieure)`. The communes
+  are suggested with a tick and their years along with the places of the
+  base, by name, INSEE code or postcode, those of the year first.
+  The names are `Commune (Department)`, in the format of the base with
+  `communes_fr_format=commune, department, region, France`, or the commune alone
+  when it has no homonym with `communes_fr_short=1`. No cache file nor RPC
+  server is needed. The communes are known since the Revolution, overseas in La
+  Réunion and Guyane only, with the former ones, those ceded in 1814 and 1815,
+  and the other departments that they were in: `Sarrebourg (Moselle)` gives
+  `Sarrebourg (Meurthe)` in 1850, and `Montbéliard (Doubs)` gives
+  `Montbéliard (Haut-Rhin)` in 1810. A commune re-established gives in the
+  meantime the one which held it: `Algrange (Moselle)` gives
+  `Angevillers (Moselle)` in 1820. A district of Paris made in 1860 gives before
+  the communes that it holds: `Paris 16e` gives `Auteuil (Seine)` and
+  `Passy (Seine)`. The suggestion selected tells the history of the commune in
+  the footer of the menu, on up to three lines.
+- With the same variable, the book of places circles the count of the entries
+  whose commune is written as in the official list. An entry opened tells the
+  names of its commune, and of its department, in the order of the years
+  (`Maizières –1847→ Maizières-lès-Metz`, `Loire-Inférieure –1957→
+  Loire-Atlantique`, `Moselle (Lothringen 1871–1918, 1940–1944)`), and its
+  codes, each on its line: a click on a name writes it where the caret is. The
+  official names of a commune written otherwise or misspelled in its
+  department (`Hannocurt, Moselle`), or for another place the entries of the
+  page more frequent and written about the same, are proposed: Tab reaches
+  them, and Shift+Enter takes the first one and validates.
+- A click in a field already filled lists its suggestions.
+- The suggestions opening under a still mouse no longer select the entry
+  below it, which Tab then wrote in the field; Tab only takes an entry
+  selected with the arrows.
+- Books: a place corrected keeps its subplace shown under it, without its
+  brackets, before the page is read again; the entries no longer have the
+  tooltip "modify", which covered their counts.
 - The base variable `child_surname=father_mother` gives a child created in
   the family form the first surname of its father followed by the first
   surname of its mother (Spanish usage), instead of the surname of the
@@ -1091,6 +1196,33 @@
   around them. In the text of the person page, a Sosa ancestor is
   double underlined in gold instead of preceded by the green icon;
   in the unions with photos, only when no person shown below implies it.
+- The fanchart (`m=A&t=FC`) opened at 220° shows, under its central
+  person, one spouse and up to five of their children, with arrows to the
+  other spouses and children. They are used as the ancestors are: tooltip,
+  recentering, places, ages and their counts. A line under each child
+  tells the sex by its color, and whether there is a union or descendants
+  by its form, as in the siblings of the person page. A button hides this
+  part (`family=off`), for the counts of the ancestors alone or to print.
+  For the wizards, the empty cells of the missing parents and children
+  show on hover a link to the form that adds them.
+- The fanchart keeps the highlight of a type of event, of an age range or
+  of a marriage length once clicked, as it does for a place, and keeps it
+  in the URL. With the tool of the ages, a star marks the living persons,
+  as the legend turns on or off (`alive=off`), and the persons dead before
+  one year are no longer left out.
+- The fanchart draws ten generations, on the bases whose `max_anc_level`
+  allows them: the tenth one was drawn nowhere.
+- The fanchart has a panel "easy printing": it tells, for the sizes from
+  A4 to A0, up to how many generations the names can be read, selects the
+  smallest sheet for the chart shown, changes the number of generations at
+  once, and prints or saves as PDF the whole chart alone on the sheet,
+  whatever the view on the screen, with a title, the date and the legend
+  of the colors.
+- The font menu of the fanchart offers the fonts installed on the device,
+  among the usual ones of the systems and the best known free ones, fits
+  the names to the font chosen, and keeps the choice in the browser.
+- The fanchart opens the person picker, to go to the chart of any person
+  of the base with the generations and the tools in use.
 
 ## Deprecated features
 - The former names of the person display macros of perso_utils.txt
@@ -1104,6 +1236,8 @@
   arguments, so `--cgi` requires a wrapper script; this has to be settled
   before the inference is actually removed.
 - The `--min-disp-req` option of `gwd` has no effect and is deprecated (#3066).
+- The `--no-reverse-host` option of `gwd` has no effect: the names of the
+  clients are never looked up.
 - The binary caches of `cache_files` (`-binary`, files
   `<base>.gwb/caches/*.bin`) are no longer read by gwd and can be
   deleted: `cache_files` writes only the datalists by default, and
@@ -1111,6 +1245,21 @@
 - `m=SND_IMAGE_C` is renamed `m=MEDIA` and redirects to it.
 
 ## Breaking changes
+- `gwd` knows its clients by their address only: `--allowed-address` and
+  the `.xcl` file must hold addresses, not host names.
+- Behind a reverse proxy which does not connect from the loopback address,
+  `--trusted-proxy` is needed: otherwise the failed logins of all the
+  users count for the address of the proxy, and block everybody.
+- `manitou` and `supervisor` are ignored when the wizards share a password
+  without user name (`wizard_passwd=password`): use
+  `wizard_passwd=user:password` or a password file.
+- A portrait given by an absolute path must be in the directory of the
+  bases or of the assets.
+- In CGI mode, `cnt` must be writable by the account of the web server. A
+  CGI and a server using the same `cnt` must run under the same account.
+- The pages of a wizard, and all those of a base without wizard password,
+  are not displayed in a frame of another site.
+- The `suicide` parameter, which banned the client, is removed.
 - The `fixbase`, `xhtml` and `no_index` plugins are removed. `gwfixbase`
   runs all the checks of the base, with more options than the `m=FIXBASE`
   page had; a URL without index is given by the permalink of every page
@@ -1169,6 +1318,21 @@ duplicated keys or languages and unsorted entries (`--formats` also compares
 the placeholders of the translations with the English ones), `gwlex missing`
 lists the translations to complete for some languages and `gwlex orphans` the
 unused entries and the keys missing from the lexicon.
+
+The `gwcog` tool writes the reference table of the communes of France from
+the files that INSEE (Code officiel géographique) and La Poste publish:
+every name since 1943 with its INSEE code, its postcodes, its dates and the
+commune holding it today. The bulk corrections of places read it: they now
+know the former communes (`Paramé`, `Cherbourg`) and the districts of Lyon,
+Marseille and Paris (`Lyon 3e`), and write these as in the table (`Paris XVI`,
+`Paris (16ème)`, `Paris 75016`: `Paris 16e`). A second table, from the lists
+of former communes of Wikipedia in French (CC BY-SA), completes it before 1943
+in the forms and in the book of places, overseas for La Réunion and Guyane only.
+
+`make test` and the CI now request the pages of gwd, their notes and their
+images (`test/gwd/pages.t`, `notes.t` and `media.t`). These cram tests replace
+the scripts `test/run_gw_test.sh` and `test/gwu_test.sh` and their archive of
+images, which are removed.
 
 # GeneWeb version 7.1.0~beta2
 After 20 months of development, this release represents a major evolution of

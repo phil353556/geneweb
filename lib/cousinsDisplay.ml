@@ -398,13 +398,6 @@ let print_anniv conf base p dead_people level =
         BirthdayDisplay.gen_print_menu_dead conf base f_scan ~root:p mode
       else BirthdayDisplay.gen_print_menu_birth conf base f_scan ~root:p mode
 
-let escape_lt_for_inline_script s =
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (function '<' -> Buffer.add_string b "\\u003c" | c -> Buffer.add_char b c)
-    s;
-  Buffer.contents b
-
 let prec_string = function
   | Adef.Sure -> ""
   | Before -> "<"
@@ -504,35 +497,42 @@ let collect_persons conf base ipers =
   let persons_rev =
     Iper.Set.fold
       (fun ip acc ->
-        let p = Driver.poi base ip in
+        let p = Util.pget conf base ip in
+        let vis = Util.authorized_age conf base p in
         let alive =
-          let p_auth = Util.authorized_age conf base p in
           match Driver.get_death p with
           | NotDead | DontKnowIfDead -> true
-          | Death _ | DeadYoung | DeadDontKnowWhen | OfCourseDead -> not p_auth
+          | Death _ | DeadYoung | DeadDontKnowWhen | OfCourseDead -> not vis
         in
         let has_par = Driver.get_parents p <> None in
         let has_child = Array.length (Driver.get_family p) > 0 in
-        let fn = Driver.sou base (Driver.get_first_name p) in
-        let sn = Driver.sou base (Driver.get_surname p) in
+        let hidden =
+          Util.is_hidden p
+          || (Util.is_hide_names conf p && not (GWPARAM.p_auth_sp conf base p))
+        in
+        let name istr k =
+          if hidden then (Util.private_txt conf k, "")
+          else
+            let s = Driver.sou base istr in
+            (s, Name.lower s)
+        in
+        let fn, fn_key = name (Driver.get_first_name p) "p" in
+        let sn, sn_key = name (Driver.get_surname p) "n" in
         let oc = Driver.get_occ p in
-        Hashtbl.add meta_tbl ip (alive, has_child, Driver.get_sex p, fn, sn);
+        Hashtbl.add meta_tbl ip (alive, has_child, vis);
         let sex =
           match Driver.get_sex p with Male -> 0 | Female -> 1 | Neuter -> 2
         in
-        let vis = Util.authorized_age conf base p in
         let dates =
           if vis then (DateDisplay.short_dates_text_notag conf base p :> string)
           else ""
         in
-        let birth = json_date_opt (Driver.get_birth p) in
+        let birth = if vis then json_date_opt (Driver.get_birth p) else `Null in
         let death =
           match Driver.get_death p with
-          | Death (_, cd) -> json_date_opt cd
+          | Death (_, cd) when vis -> json_date_opt cd
           | _ -> `Null
         in
-        let fn_key = Name.lower fn in
-        let sn_key = Name.lower sn in
         let age_d =
           if vis then
             match Util.age_days conf base p with
@@ -574,7 +574,7 @@ let cell_counts meta_tbl paired =
     Iper.Set.filter
       (fun ip ->
         match Hashtbl.find_opt meta_tbl ip with
-        | Some (alive, _, _, _, _) -> alive
+        | Some (alive, _, _) -> alive
         | None -> false)
       dist_set
   in
@@ -582,7 +582,7 @@ let cell_counts meta_tbl paired =
     Iper.Set.fold
       (fun ip acc ->
         match Hashtbl.find_opt meta_tbl ip with
-        | Some (_, has_child, _, _, _) when not has_child -> acc + 1
+        | Some (_, has_child, _) when not has_child -> acc + 1
         | _ -> acc)
       dist_set 0
   in
@@ -651,13 +651,20 @@ let cousins_level_to_json conf base (slice : Cousins.cousins_sparse) =
       slice.data Iper.Set.empty
   in
   let persons, meta_tbl = collect_persons conf base ipers in
+  let visible (ip, _, _, _) =
+    match Hashtbl.find_opt meta_tbl ip with
+    | Some (_, _, vis) -> vis
+    | None -> false
+  in
   let cells =
     CoordMap.fold
       (fun (i, j) paths acc ->
         if paths = [] then acc
         else
           let mm =
-            try CoordMap.find (i, j) slice.dates with Not_found -> (0, 0)
+            if List.for_all visible paths then
+              try CoordMap.find (i, j) slice.dates with Not_found -> (0, 0)
+            else Cousins.get_min_max_dates base (List.filter visible paths)
           in
           cell_to_json conf base meta_tbl i j paths mm :: acc)
       slice.data []
@@ -695,7 +702,7 @@ let emit_cousins_json conf base p =
           :: fields)
     | other -> other
   in
-  let json_str = escape_lt_for_inline_script (Yojson.Safe.to_string json) in
+  let json_str = Util.json_for_script json in
   Output.print_sstring conf
     "\n<script id=\"cousins-data\" type=\"application/json\">";
   Output.print_sstring conf json_str;

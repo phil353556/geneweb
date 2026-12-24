@@ -17,6 +17,7 @@ individuals (Roglo.eu: 11M+ records). Version 7.1 in preparation
 opam install . --deps-only    # install dependencies
 dune build                    # incremental build
 dune runtest                  # run tests
+dune promote                  # accept the new output of the cram tests
 dune fmt                      # auto-format (ocamlformat 0.29)
 make distrib                  # build release distribution
 ```
@@ -71,7 +72,7 @@ and do not propose a plugin as the solution to a feature request.
 1. Never disable compiler warnings.
 2. Never remove a useful test in `test/` — you can add tests. When a
    function or a mode is removed or replaced, replace its tests
-   (including `test/run_gw_test.sh`) in the same series.
+   in the same series.
 3. Never use the `Obj` module.
 4. **No global mutable state.** Do not use `ref` at module level.
    Pass data as function arguments. Existing global `ref` values are
@@ -112,7 +113,8 @@ and do not propose a plugin as the solution to a feature request.
     only for what the code cannot say. A doc comment between two
     `val` is followed by a blank line, or ocamlformat fails (warning
     50).
-16. A new tool comes with its tests in `test/`.
+16. A new tool comes with its tests in `test/`, a new page of gwd with
+    its request in `test/gwd/pages.t`.
 
 ## Template Engine
 
@@ -297,6 +299,17 @@ wording rather than `/` variants for a minor gain; empty `xx:` lines
 are kept (typographic information). Messages to users avoid internal
 jargon (executable names, format magics); technical detail goes to
 the log, except the command to run when an index is missing.
+
+## Communes of France
+
+`hd/etc/data/communes-fr.tsv` is written by `gwcog`, never by hand; its header
+describes the columns. To update it, once a year when INSEE publishes the
+COG (end of February): extract `cog_ensemble_<year>_csv.zip` in a
+directory, add `019HexaSmal.csv` (La Poste), then run
+`dune exec gwcog -- <directory> -o hd/etc/data/communes-fr.tsv` and read the
+diff. `lib/geo/frenchDivisions.ml` is the source of the departments.
+`hd/etc/data/communes-fr-old.tsv` completes it before 1943, from Wikipedia:
+it is edited by hand, and only read by `communes_fr.js`.
 
 ## Calendar / Date System
 

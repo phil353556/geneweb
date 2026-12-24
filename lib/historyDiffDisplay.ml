@@ -982,9 +982,10 @@ let print_change conf base changed =
 let print conf base =
   match p_getenv conf.env "t" with
   | Some ("SUM" | "DIFF") -> (
-      match p_getenv conf.env "f" with
-      | Some file when file <> "" ->
-          let history = load_entries conf file in
+      let file = Option.value ~default:"" (p_getenv conf.env "f") in
+      match if file = "" then [] else load_entries conf file with
+      | [] -> Hutil.incorrect_request conf ~comment:"bad f parameter"
+      | history ->
           let len = List.length history in
           let before, after =
             match (p_getint conf.env "old", p_getint conf.env "new") with
@@ -1000,7 +1001,10 @@ let print conf base =
           in
           let before = record_of_entry base history (List.nth history before) in
           let after = record_of_entry base history (List.nth history after) in
-          let p = person_of_gen_p_key base after.gen_p in
+          (* the most recent record has the present key of the person: an older
+             key may now be the one of somebody else *)
+          let last = record_of_entry base history (List.hd history) in
+          let p = person_of_gen_p_key base last.gen_p in
           let p_auth = authorized_age conf base p in
           let env =
             Templ.Env.empty
@@ -1008,6 +1012,5 @@ let print conf base =
             |> Templ.Env.add "history_len" (Vint len)
           in
           Templ.output conf (ifun conf base) env (before, after, p_auth)
-            "updhist_diff"
-      | _ -> Hutil.incorrect_request conf ~comment:"bad f parameter")
+            "updhist_diff")
   | _ -> Hutil.incorrect_request conf ~comment:"bad t parameter"

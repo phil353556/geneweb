@@ -20,6 +20,7 @@
   --gw-ac-hover:    #e3f2fd;
   --gw-ac-selected: #bbdefb;
   --gw-ac-match:    #1565c0;
+  --gw-ac-mark:     #2e7d32;
   --gw-ac-bg:        #fff;
   --gw-ac-item-rule: #f0f0f0;
   --gw-ac-footer-bg: #fafafa;
@@ -50,6 +51,7 @@
   --gw-ac-hover:     #1c3550;
   --gw-ac-selected:  #24476e;
   --gw-ac-match:     #6ea8fe;
+  --gw-ac-mark:      #75b798;
   --gw-ac-bg:        #212529;
   --gw-ac-item-rule: #2b3035;
   --gw-ac-footer-bg: #1a1d20;
@@ -64,12 +66,12 @@
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.18);
 }
 
-/* One equal column per column shown; minmax(0, …) lets long entries
-   ellipsize. Local mode has no approximate matches: two columns. */
+/* Columns as wide as their entries, which ellipsize in a narrow window
+   (minmax(0, …)). Local mode has no approximate matches: two columns. */
 .gw-ac-grid {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: minmax(0, auto);
 }
 .gw-ac-col { border-right: 1px solid var(--gw-ac-rule); }
 .gw-ac-col:last-child,
@@ -119,24 +121,62 @@
 }
 
 .gw-ac-item {
+  display: flex;
+  align-items: baseline;
   padding: 5px 10px;
   border-bottom: 1px solid var(--gw-ac-item-rule);
-  overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
   cursor: pointer;
 }
+/* The first column, where the entries come with their notes, is the last
+   one to cut them */
+.gw-ac-name {
+  max-width: 20rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gw-ac-col-prefix .gw-ac-name { max-width: 32rem; }
 .gw-ac-item:last-child { border-bottom: none; }
 .gw-ac-item:hover { background: var(--gw-ac-hover); }
-.gw-ac-item.gw-ac-selected {
-  background: var(--gw-ac-selected);
-  font-weight: 600;
-}
+.gw-ac-item.gw-ac-selected { background: var(--gw-ac-selected); }
 
 /* Matched part of an entry */
 .gw-ac-match {
   font-weight: 700;
   color: var(--gw-ac-match);
+}
+
+/* Entry marked by the adapter of the field, its note, and its records */
+.gw-ac-marked::before {
+  content: '✓';
+  margin-right: 4px;
+  color: var(--gw-ac-mark);
+  font-weight: 700;
+}
+.gw-ac-note {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--gw-ac-muted);
+  font-size: .75rem;
+  font-weight: normal;
+}
+.gw-ac-records {
+  flex-shrink: 0;
+  min-width: 3.5em;
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: normal;
+  text-align: end;
+}
+.gw-ac-note + .gw-ac-records { margin-left: 0; }
+/* The tick of a valid field, small, before the cross of clearinput.js */
+.form-control.is-valid[data-clear-initialized] {
+  padding-right: 50px !important;
+  background-position: right 35px center;
+  background-size: .65em;
 }
 
 /* Placeholder for an empty column */
@@ -147,20 +187,27 @@
   font-size: .8125rem;
 }
 
+/* No wider than the columns: a zero width does not count in the menu's */
 .gw-ac-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  width: 0;
+  min-width: 100%;
   padding: 4px 10px;
   background: var(--gw-ac-footer-bg);
   border-top: 1px solid var(--gw-ac-rule);
   color: var(--gw-ac-muted);
   font-size: .75rem;
 }
-.gw-ac-hints { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gw-ac-hints { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .gw-ac-hint  { margin-right: 10px; }
-.gw-ac-info  { flex-shrink: 0; }
+.gw-ac-keys  { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.gw-ac-total { flex-shrink: 0; }
+.gw-ac-info {
+  /* its three lines, for the menu to keep its place from an entry to another */
+  min-height: 4.5em;
+  margin-bottom: 2px;
+  white-space: pre-line;
+  color: var(--gw-ac-text);
+}
 
 /* Overrides Bootstrap's dark <kbd> */
 .gw-ac-footer kbd {

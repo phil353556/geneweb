@@ -28,60 +28,85 @@
   %end;
   %if;(xx.yy_date!=""),"yy_date":"%xx.yy_date;"%end;
 %end;
+%( Mariage de xx dans la famille courante ; p_him et p_her sont les époux %)
+%define;marriage_info(xx,p_him,p_her)
+  %if;(marriage_date!=""),"marriage_date":"%family.date_s;","marriage_date_":"%marriage_date;"%end;
+  %if;(marriage_place!=""),"marriage_place":"%marriage_place;"%end;
+  %if;(marriage_place.sub!=""),"marriage_sub":"%marriage_place.sub;"%nn;
+    %if;(marriage_place.main!=""),"marriage_main":"%marriage_place.main;"%end;
+  %end;%nn;
+  ,"his_marriage_age":"%if;p_him.computable_marriage_age;%p_him.marriage_age.years;%else;?%end;"%nn;
+  ,"her_marriage_age":"%if;p_her.computable_marriage_age;%p_her.marriage_age.years;%else;?%end;"%nn;
+  ,"marriage_length":"%nn;
+  %if;(family.marriage_date.year!="")
+    %if;(not (are_separated or are_divorced))
+      %if;(xx.is_dead and xx.death_date.year!="")
+        %if;(xx.spouse.is_dead and xx.spouse.death_date.year!="")
+          %if;(xx.death_date.year<xx.spouse.death_date.year)
+            %expr(xx.death_date.year-family.marriage_date.year)
+          %else;
+            %expr(xx.spouse.death_date.year-family.marriage_date.year)
+          %end;
+        %else;
+          %expr(xx.death_date.year-family.marriage_date.year)
+        %end;
+      %elseif;(xx.spouse.is_dead and xx.spouse.death_date.year!="")
+        %expr(xx.spouse.death_date.year-family.marriage_date.year)
+      %elseif;(not xx.is_dead or not xx.spouse.is_dead)
+        %expr(today.year-family.marriage_date.year)
+      %end;
+    %else;
+      %if;(family.divorce_date.year!="" and family.divorce_date.year>family.marriage_date.year)
+        %expr(family.divorce_date.year-family.marriage_date.year)
+      %end;
+    %end;
+  %end;"%nn;
+  %if;wizard;,"mod_fam":"%family.access;"%end;%nn;
+%end;
 %define;somebody_fanchart_info(xx,iii,ccc)
   "%if;("xx"="ancestor")S%xx.anc_sosa.v;%elseif;("xx"="spouse")SPccc%elseif;("xx"="child")CHccc%end;":%nn;
   {"fn":"%if(xx.public_name!="")%xx.public_name;%else;%xx.first_name;%end;","fnk":"%xx.first_name_key"%nn;
   ,"sn":"%xx.surname","snk":"%xx.surname_key;"%if;(xx.occ!=0),"oc":"%xx.occ"%end;,"dates":"%xx.dates;"%nn;
   %if;(xx.computable_death_age or xx.computable_age)
     ,"age_text":"%if;xx.is_dead;%if;xx.computable_death_age;%xx.death_age;%end;%else;%if;xx.computable_age;%xx.age;%end;%end;"%nn;
-    ,"age":"%if;xx.is_dead;%if;xx.computable_death_age;%xx.death_age.years;%end;%else;%if;xx.computable_age;%xx.age.years;%end;%end;"%end;
+    ,"age":"%if;xx.is_dead;%if;xx.computable_death_age;%xx.death_age.years;%end;%else;%if;xx.computable_age;%xx.age.years;%end;%end;"%nn;
+    %if;(not xx.is_dead and xx.computable_age),"alive":"%apply;nth([alive],xx.sex)"%end;%end;
   %apply;event("xx","birth")
   %apply;event("xx","baptism")
   %apply;event("xx","death")
   %apply;event("xx","burial")
   %apply;event("xx","cremated")
   %if;("xx"!="child"),"has_parents":%if(xx.has_parents)true%else;false%end;%end;
-  %if;("xx"="ancestor"),"sosa":"%xx.anc_sosa.v;"%end;
-  %if;(xx.index!=iii and xx.is_male and "xx"!="spouse")
-    %foreach;xx.family;
-      %if;(family.index = xx.family.index)
-        %if;(marriage_date!=""),"marriage_date":"%family.date_s;","marriage_date_":"%marriage_date;"%end;
-        %if;(marriage_place!=""),"marriage_place":"%marriage_place;"%end;
-        %if;(marriage_place.sub!=""),"marriage_sub":"%marriage_place.sub;"%nn;
-          %if;(marriage_place.main!=""),"marriage_main":"%marriage_place.main;"%end;
-        %end;%nn;
-        ,"his_marriage_age":"%if;xx.computable_marriage_age;%xx.marriage_age.years;%else;?%end;"%nn;
-        ,"her_marriage_age":"%if;spouse.computable_marriage_age;%spouse.marriage_age.years;%else;?%end;"%nn;
-        ,"marriage_length":"%nn;
-        %if;(family.marriage_date.year!="")
-          %if;(not (are_separated or are_divorced))
-            %if;(xx.is_dead and xx.death_date.year!="")
-              %if;(xx.spouse.is_dead and xx.spouse.death_date.year!="")
-                %if;(xx.death_date.year<xx.spouse.death_date.year)
-                  %expr(xx.death_date.year-family.marriage_date.year)
-                %else;
-                  %expr(xx.spouse.death_date.year-family.marriage_date.year)
-                %end;
-              %else;
-                %expr(xx.death_date.year-family.marriage_date.year)
-              %end;
-            %elseif;(xx.spouse.is_dead and xx.spouse.death_date.year!="")
-              %expr(xx.spouse.death_date.year-family.marriage_date.year)
-            %elseif;(not xx.is_dead or not xx.spouse.is_dead)
-              %expr(today.year-family.marriage_date.year)
-            %end;
-          %else;
-            %if;(family.divorce_date.year!="" and family.divorce_date.year>family.marriage_date.year)
-              %expr(family.divorce_date.year-family.marriage_date.year)
-            %end;
-          %end;
-        %end;"%nn;
+  %if;("xx"="ancestor"),"sosa":"%xx.anc_sosa.v;"%nn;
+    %if;(wizard and not xx.has_parents),"add_par":"%xx.access;"%end;
+    %if;(xx.index!=iii and xx.is_male)
+      %foreach;xx.family;
+        %if;(family.index = xx.family.index)%apply;marriage_info("xx","xx","spouse")%end;
       %end;
     %end;
+  %elseif;("xx"="spouse")
+    %if;self.is_male;%apply;marriage_info("self","self","spouse")%nn;
+    %else;%apply;marriage_info("self","spouse","self")%end;
+  %else;
+    ,"family":%family_cnt;,"sex":%xx.sex;,"nb_families":%xx.nb_families;,"nb_children":%xx.nb_children_total;%nn;
   %end;},
 %end;
 %define;somebody_fanchart_same(xx)
 "S%xx.anc_sosa.v;":{"fn":"","sn":"%xx.anc_sosa.v › %xx.same","sosasame":"%xx.same;","fnk":"%xx.first_name_key","snk":"%xx.surname_key;","oc":"","dates":"","has_parents":%if;(xx.has_parents)true%else;false%end;},
+%end;
+%define;print_format(p_fmt,p_long,p_short)
+      <label class="print-format">
+        <input type="radio" name="format" value="p_fmt" data-long="p_long" data-short="p_short">
+        <span class="print-name">p_fmt</span>
+        <span class="print-size">p_long × p_short mm</span>
+        <span class="print-range"></span>
+        <i class="print-check" aria-hidden="true"></i>
+      </label>
+%end;
+%define;person_button(p_cls)
+<button type="button" class="btn-fanchart b-person p_cls" title="[*person picker title]">
+  <i class="fa fa-user" aria-hidden="true"></i><i class="fa fa-magnifying-glass" aria-hidden="true"></i>
+</button>
 %end;
 %define;age_li_item(xx,yy,zz)
       <li id="DA%if;("xx"="marr")M%end;yy" class="legend-item xx-item" role="listitem">
@@ -115,6 +140,11 @@
       %apply;age_li_item("marr",3,"40-54")
       %apply;age_li_item("marr",4,"55+")
     </ul>
+  </div>
+  <div class="legend-section">
+    <button type="button" id="b-alive" class="legend-toggle" aria-pressed="true">
+      <i class="fas fa-star fa-fw" aria-hidden="true"></i>[*alive]3
+    </button>
   </div>
 </div>
 %if;(e.pdf!="on")
@@ -181,13 +211,16 @@
   <div class="control-section">
     <div class="section-title">[*font/default/large/readable]0</div>
     <div class="btn-group-fanchart">
-     <select id="font-selector" class="form-select form-select-sm mx-0">
+     <select id="font-selector" class="form-select form-select-sm mx-0" title="[*installed fonts/fonts hint]1">
        <option value="">[*font/default/large/readable]1</option>
        <option value="mono">Mono</option>
        <option value="serif">Serif</option>
        <option value="large">[*font/default/large/readable]2</option>
        <option value="readable">[*font/default/large/readable]3</option>
     </select>
+    <button id="b-print" class="btn-fanchart" title="[*easy printing/sheet size/title on the sheet/print or save as PDF/printer or PDF chosen next]0" aria-expanded="false" aria-controls="print-panel">
+      <i class="fa fa-print fa-fw"></i>
+    </button>
     </div>
   </div>
   <div class="control-section">
@@ -201,11 +234,34 @@
         title="[*colorize places]">
         <i class="fa fa-map-location-dot fa-fw"></i>
       </button>
+      <button id="b-family" class="btn-fanchart" title="[*spouse and children/next spouse/previous spouse/next children/previous children]0">
+        <i class="fa fa-people-roof fa-fw"></i>
+      </button>
     </div>
-
-
   </div>
 </div>
+<form id="print-panel" class="tool-popup" hidden>
+  <div class="popup-title">[*easy printing/sheet size/title on the sheet/print or save as PDF/printer or PDF chosen next]0</div>
+  <fieldset>
+    <legend>[*easy printing/sheet size/title on the sheet/print or save as PDF/printer or PDF chosen next]1</legend>
+    %apply;print_format("A4","297","210")
+    %apply;print_format("A3","420","297")
+    %apply;print_format("A2","594","420")
+    %apply;print_format("A1","841","594")
+    %apply;print_format("A0","1189","841")
+  </fieldset>
+  <fieldset>
+    <legend>[*generation/generations]1</legend>
+    <div id="print-generations" class="btn-group-fanchart"></div>
+  </fieldset>
+  <label class="print-title-field">[*easy printing/sheet size/title on the sheet/print or save as PDF/printer or PDF chosen next]2
+    <input type="text" name="title" autocomplete="off">
+  </label>
+  <label class="print-date"><input type="checkbox" name="date" checked>[*date/dates]0</label>
+  <button type="submit" class="print-submit"><i class="fa fa-print fa-fw" aria-hidden="true"></i>[*easy printing/sheet size/title on the sheet/print or save as PDF/printer or PDF chosen next]3</button>
+  <div class="print-hint">[*easy printing/sheet size/title on the sheet/print or save as PDF/printer or PDF chosen next]4</div>
+  <div class="print-hint">[*installed fonts/fonts hint]1</div>
+</form>
 <button id="b-show-buttons" class="btn-restore-controls" style="display:none;" title="[*show controls]">
   <i class="fa fa-align-justify"></i>
 </button>
@@ -214,6 +270,16 @@
   <svg id="fanchart" class="bi ba ma de bu" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></svg>
   <div id="person-panel"></div>
 </div>
+
+%( Hors du panneau des lieux %)
+%apply;person_button("b-person-float")
+<dialog id="person-dialog" data-src="%etc_prefix;js/person_picker.js?hash=%apply;hash%with;%etc_prefix;js/person_picker.js%end;">
+%include;person_picker
+</dialog>
+
+<!-- Feuille imprimée : titre et légende, dans les angles libres de l'éventail -->
+<div id="print-title" class="print-note"></div>
+<div id="print-legend" class="print-note"></div>
 
 <!-- Panneau des lieux -->
 <div class="places-panel" id="places-panel">
@@ -229,6 +295,7 @@
 
   <!-- Contrôles de recherche, tri et mode complet -->
   <div class="controls-search-section">
+    %apply;person_button("")
     <div class="search-input-wrapper">
       <input type="text" class="search-input" placeholder="[*search/case sensitive]0…">
       <button class="search-clear" title="[*clear input]" style="display: none;">×</button>
@@ -285,11 +352,10 @@
 <script>
 var base_url = "%prefix;";
 var max_gen = %fv;;
-var max_gen_limit = %apply;min(10, anc_limit);
+var max_gen_limit = %apply;min(10, anc_limit, anc_v_max);
 var tool = "%e.tool;";
 var implexMode = "%e.implex;" === "num" ? "numbered" :
                  "%e.implex;" === "full" ? "full" : "reduced";
-var initial_angle = %if;(e.angle != "")%e.angle;%else;220%end;;
 var ancestor = {
 %foreach;ancestor_level(fv)
   %foreach;ancestor;
@@ -376,6 +442,25 @@ window.FC_TRANSLATIONS = {
   // Places panel
   'place_out_of_screen': "[place/places out of screen]0",
   'places_out_of_screen': "[place/places out of screen]1",
+  // Spouse and children
+  'spouse': "[spouse/spouses]0",
+  'child': "[child/children]0",
+  'children': "[child/children]1",
+  'next_spouse': "[*spouse and children/next spouse/previous spouse/next children/previous children]1",
+  'previous_spouse': "[*spouse and children/next spouse/previous spouse/next children/previous children]2",
+  'next_children': "[*spouse and children/next spouse/previous spouse/next children/previous children]3",
+  'previous_children': "[*spouse and children/next spouse/previous spouse/next children/previous children]4",
+  'no_union': "[*no union/union without children/with descendants]0",
+  'union_without_children': "[*no union/union without children/with descendants]1",
+  'with_descendants': "[*no union/union without children/with descendants]2",
+  'installed_fonts': "[*installed fonts/fonts hint]0",
+  // Printing
+  'print_readable': "[easy to read/text too small]0",
+  'print_unreadable': "[easy to read/text too small]1",
+  // Links to the edit forms
+  'add_parents': "[*add::parents]",
+  'add_child': "[*add::child/children]0",
+  'modify_family': "[*modify::family/families]0",
   // Implex display
   'appears': "[appears/time/times]0",
   'time': "[appears/time/times]1",

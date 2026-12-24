@@ -81,8 +81,11 @@ let ext_list_doc = [| ".pdf"; ".docx"; ".odt" |]
 
 let read_url_file f =
   try
-    Secure.with_open_in_text f (fun ic ->
-        Option.fold ~none:"" ~some:String.trim (In_channel.input_line ic))
+    let url =
+      Secure.with_open_in_text f (fun ic ->
+          Option.fold ~none:"" ~some:String.trim (In_channel.input_line ic))
+    in
+    if Util.is_script_url url then "" else url
   with Sys_error _ -> ""
 
 let find_img_opt f =
@@ -236,34 +239,39 @@ let scale_to_fit ~max_w ~max_h ~w ~h =
   in
   (w, h)
 
-let is_not_private_img _conf fname =
-  not (Mutil.contains fname ("private" ^ Filename.dir_sep))
+let is_not_private_img conf fname =
+  conf.wizard || conf.friend
+  ||
+  let fname =
+    String.map
+      (fun c -> if c = '\\' then '/' else c)
+      (String.lowercase_ascii fname)
+  in
+  not (Mutil.contains fname "private/")
 
 (** [has_access_to_portrait conf base p] is true iif we can see [p]'s portrait.
 *)
 let has_access_to_image mode conf base p =
   let img = Driver.get_image p in
-  (conf.wizard || conf.friend)
-  || (not conf.no_image)
-     && Util.authorized_age conf base p
-     && ((not (Driver.Istr.is_empty img))
-        || full_image_path mode conf base p false <> None)
-     && is_not_private_img conf (Driver.sou base img)
+  (not conf.no_image)
+  && Util.authorized_age conf base p
+  && is_not_private_img conf (Driver.sou base img)
+  && (conf.wizard || conf.friend
+     || (not (Driver.Istr.is_empty img))
+     || full_image_path mode conf base p false <> None)
 
 (* A blason may be inherited from the paternal line: unlike
    [has_access_to_image], do not require [p] to own an image or a blason
    file, nor look at the privacy of his image field. *)
 let has_access_to_blason conf base p =
-  (conf.wizard || conf.friend)
-  || ((not conf.no_image) && Util.authorized_age conf base p)
+  (not conf.no_image) && Util.authorized_age conf base p
 
 (* TODO: privacy settings should be in db not in url *)
 
 let has_access_to_carrousel conf base p =
-  (conf.wizard || conf.friend)
-  || (not conf.no_image)
-     && Util.authorized_age conf base p
-     && not (Util.is_hide_names conf p)
+  (not conf.no_image)
+  && Util.authorized_age conf base p
+  && (conf.wizard || conf.friend || not (Util.is_hide_names conf p))
 
 let get_portrait_path conf base p =
   if has_access_to_image "portraits" conf base p then
@@ -285,7 +293,9 @@ let urlorpath_of_string conf s =
     (* FIXME basename does not work with sub fodlers *)
     let s = Filename.basename s in
     match List.assoc_opt "images_path" conf.base_env with
-    | Some p when p <> "" -> `Path (Filename.concat p s)
+    | Some p when p <> "" ->
+        Secure.allow_dir p;
+        `Path (Filename.concat p s)
     | Some _ | None ->
         let fname = Filename.concat (portrait_folder conf) s in
         `Path fname

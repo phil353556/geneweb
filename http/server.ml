@@ -60,7 +60,16 @@ let printnl () = output_string !wserver_oc "\013\010"
 type printing_state = Nothing | Status | Contents
 
 let printing_state = ref Nothing
-let deferred_headers = ref []
+
+(* Sent with every response: the browser does not guess another type than the
+   one of a file, and gives the other sites the origin of a page, not its URL. *)
+let default_headers =
+  [
+    "X-Content-Type-Options: nosniff";
+    "Referrer-Policy: strict-origin-when-cross-origin";
+  ]
+
+let deferred_headers = ref default_headers
 
 let take_deferred_headers () =
   let l = List.rev !deferred_headers in
@@ -132,27 +141,31 @@ let store len x =
 
 let get_buff len = Bytes.sub_string !buff 0 len
 
-let get_request strm =
-  let rec loop len (strm__ : _ Stream.t) =
-    match Stream.peek strm__ with
-    | Some '\010' ->
-        Stream.junk strm__;
-        let s = strm__ in
-        if len = 0 then []
-        else
-          let str = get_buff len in
-          str :: loop 0 s
-    | Some '\013' ->
-        Stream.junk strm__;
-        loop len strm__
-    | Some c ->
-        Stream.junk strm__;
-        loop (store len c) strm__
-    | _ -> if len = 0 then [] else [ get_buff len ]
-  in
-  loop 0 strm
-
 exception Payload_too_large of int
+
+(* 256 KiB for the request line and the headers *)
+let max_header_size = 262_144
+
+(* 32 MiB for the forms without file *)
+let max_form_size = 33_554_432
+
+let get_request strm =
+  let rec loop acc total len =
+    if total > max_header_size then raise (Payload_too_large total);
+    match Stream.peek strm with
+    | Some '\010' ->
+        Stream.junk strm;
+        if len = 0 then List.rev acc
+        else loop (get_buff len :: acc) (total + 1) 0
+    | Some '\013' ->
+        Stream.junk strm;
+        loop acc (total + 1) len
+    | Some c ->
+        Stream.junk strm;
+        loop acc (total + 1) (store len c)
+    | None -> if len = 0 then List.rev acc else List.rev (get_buff len :: acc)
+  in
+  loop [] 0 0
 
 let read_content strm len =
   let buf = Buffer.create (min len 65536) in
@@ -161,8 +174,18 @@ let read_content strm len =
   done;
   Buffer.contents buf
 
-let get_request_and_content ?max_content strm =
+let get_request_and_content ?max_content ?(on_headers = ignore) strm =
   let request = get_request strm in
+  on_headers ();
+  let max_content =
+    let multipart =
+      String.starts_with ~prefix:"multipart/form-data"
+        (Header.extract_param "content-type: " '\n' request)
+    in
+    if multipart then max_content
+    else
+      Some (min max_form_size (Option.value ~default:max_form_size max_content))
+  in
   let content =
     match
       int_of_string_opt (Header.extract_param "content-length: " ' ' request)
@@ -195,11 +218,14 @@ let timeout_handler ~timeout _ =
        this is not an error and we must exit normally, even in no-fork mode. *)
     exit 0
 
-let treat_connection ?max_request_size callback client_addr client_socket =
+let treat_connection ?max_request_size ?on_headers callback client_addr
+    client_socket =
   printing_state := Nothing;
-  deferred_headers := [];
+  deferred_headers := default_headers;
   let strm = Stream.of_channel (Unix.in_channel_of_descr client_socket) in
-  match get_request_and_content ?max_content:max_request_size strm with
+  match
+    get_request_and_content ?max_content:max_request_size ?on_headers strm
+  with
   | exception Payload_too_large len ->
       let from =
         match client_addr with
@@ -235,6 +261,20 @@ let treat_connection ?max_request_size callback client_addr client_socket =
               else q ^ "&" ^ query )
       in
       callback () (client_addr, request) path query
+
+(* An unexpected exception ends the request, not the server. *)
+let report_exception exn =
+  let bt = Printexc.get_backtrace () in
+  Log.err (fun k ->
+      k ~tags:timestamp "Request failed: %s@ %s" (Printexc.to_string exn) bt);
+  try
+    if !printing_state = Nothing then (
+      http Code.Internal_Server_Error;
+      header "Content-type: text/plain; charset=utf-8";
+      header "Connection: close";
+      print_string "Internal server error.");
+    wflush ()
+  with _ -> ()
 
 let check_stopping () =
   if Sys.file_exists !stop_server then (
@@ -292,6 +332,12 @@ let with_timeout ~timeout handler f =
     Fun.protect ~finally g)
   else f ()
 
+(* In seconds. A client which sends nothing, or slowly, does not hold a worker
+   for the time allowed to compute a page. *)
+let headers_timeout = 10
+
+exception Headers_timeout
+
 let accept_connection_unix ~timeout ?max_request_size callback socket pid =
   let client_socket, client_addr = My_unix.accept_noeintr socket in
   Log.debug (fun k -> k "Worker %d got a job" pid);
@@ -300,8 +346,25 @@ let accept_connection_unix ~timeout ?max_request_size callback socket pid =
   wserver_sock := client_socket;
   wserver_oc := Unix.out_channel_of_descr client_socket;
   Fun.protect ~finally:close_connection @@ fun () ->
-  with_timeout ~timeout (timeout_handler ~timeout) @@ fun () ->
-  treat_connection ?max_request_size callback client_addr client_socket
+  let reading_headers = ref (timeout > headers_timeout) in
+  let handler n =
+    if !reading_headers then raise Headers_timeout
+    else timeout_handler ~timeout n
+  in
+  let on_headers () =
+    if !reading_headers then (
+      reading_headers := false;
+      ignore (Unix.alarm timeout : int))
+  in
+  with_timeout ~timeout handler @@ fun () ->
+  if !reading_headers then ignore (Unix.alarm headers_timeout : int);
+  try
+    treat_connection ?max_request_size ~on_headers callback client_addr
+      client_socket
+  with
+  | Headers_timeout ->
+      Log.debug (fun k -> k "Worker %d: no request received in time" pid)
+  | exn -> report_exception exn
 
 let accept_connections_unix ~timeout ?max_request_size ~n_workers callback
     socket =
@@ -413,8 +476,9 @@ let windows_worker ?max_request_size callback =
   Fun.protect ~finally:shutdown (fun () ->
       try
         ignore (treat_connection ?max_request_size callback addr client_socket)
-      with Sys_error _ as e ->
-        Log.info (fun k -> k "%s" (Printexc.to_string e)))
+      with
+      | Sys_error _ as e -> Log.info (fun k -> k "%s" (Printexc.to_string e))
+      | exn -> report_exception exn)
 
 let start ?addr ~port ?(timeout = 0) ?max_request_size ~max_pending_requests
     ~n_workers callback =

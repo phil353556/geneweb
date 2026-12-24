@@ -36,7 +36,9 @@ type rule =
       (** a place ending with a town of France without its department:
           ["xxx, ville"] becomes ["xxx, ville (département)"] and
           ["xxx (ville)"] ["xxx, ville (département)"] when the town is the name
-          of communes of one department only (see {!commune_dept}). *)
+          of communes of one department only; the districts of Paris, Lyon and
+          Marseille: ["Paris XVI"] becomes ["Paris 16e"] (see {!commune_dept}).
+      *)
   | Term
       (** a term chosen by the wizard replaced by another one in every place
           containing it (see {!edit_term}). *)
@@ -168,26 +170,33 @@ val words : string -> string option
     is changed. *)
 
 val load_communes : unit -> FrCommunes.t option
-(** The communes of France of [etc/communes-fr.tsv] (Code officiel géographique
-    de l'INSEE), found in the assets; [None] when the file is missing or cannot
-    be read. *)
+(** The communes of France of [etc/data/communes-fr.tsv] (Code officiel
+    géographique de l'INSEE), found in the assets; [None] when the file is
+    missing or cannot be read. *)
 
 val commune_dept : FrCommunes.t -> string -> string option
 (** [commune_dept r s] adds the department to a place of [s] ending with a town
     without department, when the town is unambiguous: the communes of [r] with
     its name (case and hyphens ignored, "St" read "Saint", but the accents
-    counted: ["Berne"] is not ["Berné"], ["brehal"] not ["Bréhal"]) are all in
-    one department.
+    counted: ["Berne"] is not ["Berné"], ["brehal"] not ["Bréhal"]), those of
+    today or else the former ones (["Paramé"]), are all in one department.
     - ["ville"], ["xxx, ville"] become ["ville (D)"], ["xxx, ville (D)"];
     - ["xxx (ville)"] becomes ["xxx, ville (D)"];
     - a suburb ["[x] - "] is kept;
     - the town is written as in [r]: ["Corny sur Moselle"] becomes
       ["Corny-sur-Moselle (Moselle)"].
 
+    A district of Paris, Lyon or Marseille is written as in [r] too, whatever
+    follows it: ["Paris XVI"], ["Paris 16ème"], ["Paris (16e)"], ["Paris 75016"]
+    and ["16e arr. de Paris"] become ["Paris 16e"], and ["Lyon 3ème"]
+    ["Lyon 3e (Rhône)"]; ["Paris, 16"] is kept, as its number may be the one of
+    a house.
+
     [None] when a term already tells the department, a region or the country
     (["Granville, Manche"], ["Granville (50)"], ["Granville, Normandie"],
-    ["Granville, France"]), when the town is a department too ("Paris"), or is
-    unknown or ambiguous ("Montréal": Aude, Gers...). *)
+    ["Granville, France"]), when the town is a department too ("Paris", and its
+    districts: "Paris 16e"), or is unknown or ambiguous ("Montréal": Aude,
+    Gers...). *)
 
 val ends_abroad : string -> bool
 (** [ends_abroad s]: the last term of [s], after its last comma or in its final

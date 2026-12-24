@@ -5,10 +5,10 @@
  * rows [data-<kind>] (their number) and the buttons [data-<kind>-add],
  * [data-<kind>-up], [data-<kind>-down] and [data-<kind>-del] of the row_*
  * macros (upd_utils.txt). An add button inserts after its row, else at the
- * head of the list holding it, else of the list of its event or section. A
- * new row is cloned from <template id="tpl_<kind>">, its fields renamed after
- * its number. On submit, the rows are renumbered in page order, from the base
- * the server reads them from up to the first missing number.
+ * end of the list of its event or section. A new row is cloned from
+ * <template id="tpl_<kind>">, its fields renamed after its number. On submit,
+ * the rows are renumbered in page order, from the base the server reads them
+ * from up to the first missing number.
  *
  * Sections (card_header) collapse to a one-line summary, remembered per form
  * in the browser. Fields: number and sex of a person (sex_occ), link or
@@ -25,6 +25,8 @@
   const GODP = ['#bapt', '#ondo', '#cbap'];
   // Types of the death sent without death event.
   const UNSET_DEATH = ['Auto', 'NotDead', 'DontKnowIfDead'];
+  // Types of the death replaced by "died" once its event is filled.
+  const VAGUE_DEATH = [...UNSET_DEATH, 'OfCourseDead'];
   const PEVENT_TYPE = 'select[id^="pevent_select"]';
   const EVENT_TYPE = `${PEVENT_TYPE}, select[id^="fevent_select"]`;
   const PERSON_MODE = 'select[id$="_p_selct"]';
@@ -67,16 +69,13 @@
   const byToken = (v, list, n) => v.replace(TOKEN, n);
 
   const KINDS = {
-    // Witnesses of event <list number>: fields e0_witn0* in the template;
-    // the source line adds at their head, the first one hides its own add.
+    // Witnesses of event <list number>: fields e0_witn0* in the template.
     witness: {
       list: 'witnesses',
-      head: true,
       listKey: list => list.dataset.witnesses,
       rename: (v, list, n) =>
         v.replace(/e0_witn0(?!\d)/g, `e${list.dataset.witnesses}_witn${n}`),
       added(list, row) {
-        skipTab(row);
         if (GODP.includes(list.dataset.evt)) {
           row.querySelector('option[value="godp"]')?.classList.remove('d-none');
         } else {
@@ -114,12 +113,9 @@
       base: 0,
       tpl: list => list.dataset.items
     },
-    // Children, added at the end of their list.
     child: {
       list: 'children',
-      tail: true,
-      field: /^(ch)(\d+)(?!\d)/,
-      added: (list, row) => skipTab(row)
+      field: /^(ch)(\d+)(?!\d)/
     }
   };
   const ACTIONS = ['add', 'up', 'down', 'del'];
@@ -134,13 +130,6 @@
     || btn.closest('[data-event], .card')?.querySelector(`[data-${k.list}]`);
 
   /* ---- Rows ---- */
-
-  /** Takes the delete and link buttons after the names of a witness or a
-   * child just added out of the tab order, which goes on to its data. */
-  function skipTab(row) {
-    row.querySelectorAll('.person-sn ~ :is(button, select), .person-sn ~ * :is(button, select)')
-      .forEach(el => { el.tabIndex = -1; });
-  }
 
   /** Expands the collapsed section of an element. */
   function reveal(el) {
@@ -165,8 +154,6 @@
       }
       row.querySelector(`[data-${kind}-up]`)?.classList.toggle('invisible', i === 0);
       row.querySelector(`[data-${kind}-down]`)?.classList.toggle('invisible', i === all.length - 1);
-      const ins = KINDS[kind].head && row.querySelector(`[data-${kind}-add]`);
-      if (ins) ins.hidden = i === 0;
     });
     const count = list.closest('.card')
       ?.querySelector(`:scope > .card-header:has([data-${kind}-add]) [data-section-count]`);
@@ -205,9 +192,7 @@
     reveal(list);
     const at = btn.closest(`[data-${kind}]`);
     if (at) at.after(row);
-    else if (list.contains(btn)) btn.parentElement.after(row);
-    else if (k.tail) list.append(row);
-    else list.prepend(row);
+    else list.append(row);
     relabel(list, kind);
     k.added?.(list, row);
     bind(row);
@@ -239,11 +224,12 @@
       ? row.querySelector(`[data-${kind}-${action === 'up' ? 'down' : 'up'}]`) : btn)?.focus();
   }
 
-  /** Adds a godmother and a godfather at the head of a baptism's witnesses,
-   * their witness kind locked to godp and their sex set. */
+  /** Adds a godfather and a godmother at the end of a baptism's witnesses,
+   * their witness kind locked to godp and their sex set, the focus on the
+   * godfather. */
   function godparents(btn) {
-    ['F', 'M'].forEach(sex => {
-      const row = add('witness', btn);
+    ['M', 'F'].forEach(sex => {
+      const row = add('witness', btn, sex === 'M');
       if (!row) return;
       row.querySelectorAll('select[name$="_kind"] option:not([value="godp"])')
         .forEach(option => option.remove());
@@ -289,8 +275,8 @@
 
   // Death and burial events of updind.txt (death_type, burial_type): their
   // type selector gives the event name, the event being sent only for a dead
-  // person; a value typed in a field of the event while its type is unset
-  // sets "died" or "buried".
+  // person; a value typed in a field of the event while its type is unset, or
+  // "of course dead", sets "died" or "buried".
   function evtName(sel) {
     const name = sel.closest('[data-event]')?.querySelector('input[name^="e_name"]');
     if (name) name.value = sel.name !== 'death' ? sel.value : UNSET_DEATH.includes(sel.value) ? '' : '#deat';
@@ -299,7 +285,7 @@
   function evtTyped(field) {
     const sel = field.closest?.('[data-event]')?.querySelector('[data-evt-select]');
     if (!sel || sel === field || field.value === ''
-        || (sel.name === 'death' ? !UNSET_DEATH.includes(sel.value) : sel.value)) return;
+        || (sel.name === 'death' ? !VAGUE_DEATH.includes(sel.value) : sel.value)) return;
     sel.value = sel.name === 'death' ? 'Death' : '#buri';
     evtName(sel);
   }
@@ -555,13 +541,18 @@
   /* ---- Form ---- */
 
   /** Focus at load: the insertion point asked by the server (data-insert),
-   * else in the family form the first empty place or first name. */
+   * else in the family form the first empty field among the first names of
+   * the spouses, the place of the marriage and the first names of the
+   * children. */
   function initFormFocus(form) {
-    const id = form.dataset.insert?.split('/')[0]
-      || (form.id === 'updfam' && [...form.querySelectorAll('input[type="text"]')]
-        .find(el => el.offsetParent && (el.id.startsWith('e_place') || el.id.endsWith('_fn'))
-          && el.value === '')?.id);
-    if (id) document.getElementById(id)?.focus();
+    const id = form.dataset.insert?.split('/')[0];
+    const target = id ? document.getElementById(id)
+      : form.id === 'updfam' && [
+        ...form.querySelectorAll('#pa1_fn, #pa2_fn'),
+        ALT_KEYS.KeyS(),
+        ...form.querySelectorAll('[data-child] input[name$="_fn"]')
+      ].find(el => el?.offsetParent && el.value === '');
+    if (target) target.focus();
   }
 
   /** On a redisplay of the form (data-redisplay), scrolls back to the

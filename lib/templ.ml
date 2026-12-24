@@ -181,6 +181,8 @@ let wizard_only_bvars =
     "wizard_passwd";
     "manitou";
     "supervisor";
+    "superwizard";
+    "bulk_corrections";
     "friend_passwd_file";
     "wizard_passwd_file";
     "oidc_client_secret";
@@ -261,7 +263,7 @@ let rec eval_variable (conf : Config.config) = function
       let n = int_of_string i in
       let rec loop n =
         match Util.p_getenv (conf.env @ conf.henv) (v ^ string_of_int n) with
-        | Some vv -> vv
+        | Some vv -> esc vv
         | None -> if n > 0 then loop (n - 1) else ""
       in
       loop n
@@ -311,7 +313,7 @@ let rec eval_variable (conf : Config.config) = function
             Option.value ~default:""
               (Util.p_getenv (conf.env @ conf.henv @ conf.senv) v)
           in
-          substr_start_aux n v
+          substr_start_aux n v |> esc
       | None -> raise Not_found)
   | "time" :: sl -> eval_time_var conf sl
   (* clear some variables in url *)
@@ -1088,7 +1090,7 @@ let eval_var conf ifun env ep loc sl =
         | _ -> raise Not_found)
     | [ "env"; "val"; "decoded" ] -> (
         match ifun.get_vother (Env.find "binding" env) with
-        | Some (Vbind (_, v)) -> VVstring (Mutil.decode v)
+        | Some (Vbind (_, v)) -> VVstring (esc (Mutil.decode v))
         | _ -> raise Not_found)
     | "today" :: sl ->
         eval_date_var conf (Calendar.sdn_of_gregorian conf.today) sl

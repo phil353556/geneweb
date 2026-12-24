@@ -179,6 +179,11 @@
 # (default: 20000000).
 #max_images_size=20000000
 
+# Images (JPEG or PNG) over max_images_size: with "on", the browser reduces
+# them automatically before sending them. With "off", the user is offered a
+# button to reduce them. The default is "off".
+#auto_size_adjust=on
+
 # Set a maximum size in bytes for a document (PDF, DOCX, ODT, TXT) sent by a
 # wizard (default: 100000000). gwd refuses any request larger than its option
 # --max-request-size (134217728 bytes by default), to raise as well for a
@@ -382,6 +387,28 @@
 #datalist_places=1
 #datalist_occupations=1
 #datalist_sources=1
+#
+# Communes of France in the place fields of the same forms, with or without
+# the options above: the communes since 1943 are suggested by name, INSEE code
+# or postcode, and a place written as in the official list turns green. In the
+# book of places, the counts of these are circled and the official name of the
+# others is proposed. No cache file is needed.
+#datalist_communes_fr=1
+#
+# How these names are written in the base: a text where the words commune and
+# department, both needed, and region are replaced, and the rest is kept.
+#   commune (department)                    Metz (Moselle)      the default
+#   commune, department                     Metz, Moselle
+#   commune, department, France             Metz, Moselle, France
+#   commune, department, region, France     Metz, Moselle, Grand Est, France
+#   France, region, department, commune     France, Grand Est, Moselle, Metz
+# The region is accepted under its former names too (Lorraine). Paris and its
+# districts have no department: "Paris 16e", or "Paris 16e, France".
+#communes_fr_format=commune, department, region, France
+#
+# Leave out the department when no other commune has the same name: "Metz",
+# but "Saint-Denis (Aude)".
+#communes_fr_short=1
 #
 # Public names, qualifiers and aliases
 # Used in: individual modification form

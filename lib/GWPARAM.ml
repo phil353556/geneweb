@@ -89,7 +89,7 @@ let rec create_base_and_config bname =
   let bpath = bpath bname in
   let user_wants_reorg = !reorg in
   if Sys.file_exists bpath then migrate_gwf_bidirectional bname user_wants_reorg;
-  Filesystem.create_dir bpath;
+  Filesystem.create_dir ~parent:true bpath;
   let gwf mode = Layout.gwf (Layout.of_bname ~mode bname) in
   if
     (not (Sys.file_exists (gwf Layout.Reorg)))
@@ -444,23 +444,3 @@ let p_auth_sp conf base p =
   conf.Config.friend && conf.Config.consent
   && Driver.get_access p <> Def.Private
   || p_auth conf base p
-
-(* Wrap content in a basic HTML page *)
-let wrap_output (conf : Config.config) (title : Adef.safe_string)
-    (content : unit -> unit) =
-  let robot = List.assoc_opt "robot_index" conf.base_env = Some "yes" in
-  Output.print_sstring conf {|<!DOCTYPE html><head><title>|};
-  Output.print_string conf title;
-  Output.print_sstring conf {|</title>|};
-  Output.print_sstring conf
-    (if robot then {|<meta name="robots" content="index,follow">|}
-     else {|<meta name="robots" content="none">|});
-  Output.print_sstring conf {|<meta charset="|};
-  Output.print_sstring conf conf.charset;
-  Output.print_sstring conf {|">|};
-  Output.print_sstring conf
-    {|<meta name="viewport" content="width=device-width, initial-scale=1">|};
-  Output.print_sstring conf {|</head>|};
-  Output.print_sstring conf "<body>";
-  content ();
-  Output.print_sstring conf {|</body></html>|}

@@ -3,7 +3,7 @@ let progress_bars = ref false
 let start = Unix.gettimeofday ()
 let tty = Unix.isatty Unix.stderr
 
-let styled =
+let colored ~tty =
   (match Sys.getenv_opt "NO_COLOR" with Some s -> s = "" | None -> true)
   &&
   match Sys.getenv_opt "FORCE_COLOR" with
@@ -15,6 +15,7 @@ let styled =
       | Some _ -> true)
   | Some _ -> true
 
+let styled = colored ~tty
 let sym fancy plain = if styled then fancy else plain
 let sgr code s = if styled then "\027[" ^ code ^ "m" ^ s ^ "\027[0m" else s
 
@@ -125,9 +126,11 @@ let step label =
         last = 0.;
         activity = "";
       };
+  ProgrBar.set_label label;
   if tty && !verbosity = 1 then show (sgr "2" (label ^ sym " …" " ..."))
 
 let progress i total =
+  Option.iter (fun st -> ProgrBar.report st.label i total) !current;
   match !current with
   | Some st when !progress_bars && tty && !verbosity = 1 && total > 0 ->
       let now = Unix.gettimeofday () in
@@ -146,6 +149,7 @@ let finish ?(status = Ok) detail =
   | None -> ()
   | Some st ->
       current := None;
+      ProgrBar.report ~force:true st.label 1 1;
       let status =
         if st.errors > 0 then Error
         else if st.warnings > 0 && status = Ok then Warn

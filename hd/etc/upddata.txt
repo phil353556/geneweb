@@ -59,7 +59,7 @@
         <form class="book-search d-flex gap-1" role="search" method="get" action="%action;">
           %hidden;
           <input type="hidden" name="m" value="MOD_DATA">
-          <input type="hidden" name="data" value="%e.data;">
+          <input type="hidden" name="data" value="%escape.e.data;">
           %if;(rv!="")<input type="hidden" name="o" value="r">%end;
           <input type="text" class="form-control font-monospace" name="s" id="book-filter"
             accesskey="R" autocomplete="off" value="%escape.current_s;"
@@ -78,6 +78,12 @@
                 <li class="mt-1"><kbd>Alt</kbd> + <kbd>←</kbd> <kbd>→</kbd> [book keyboard help]1</li>
                 <li class="mt-1"><kbd>[book keyboard keys]0</kbd> [book keyboard help]2</li>
                 <li class="mt-1"><kbd>[book keyboard keys]1</kbd> [book keyboard help]3</li>
+                %if;(e.data="place" and b.datalist_communes_fr=1)
+                <li class="mt-1"><kbd>Tab</kbd> [book official help]0</li>
+                <li class="mt-1"><kbd>[book official help]1</kbd> + <kbd>[book keyboard keys]0</kbd> [book official help]2</li>
+                <li class="mt-1"><span class="book-official-n">12</span> [book official help]3 <span class="book-cog"></span>,
+                  <a href="https://fr.wikipedia.org/wiki/Listes_des_anciennes_communes_de_France" target="_blank" rel="noopener">Wikipedia</a> (…–1943)</li>
+                %end;
               </ul>
             </template>
           %end;
@@ -103,14 +109,14 @@
         <ol class="breadcrumb flex-nowrap flex-shrink-0 align-items-center mb-0" style="--bs-breadcrumb-divider: '›';">
           %if;(e.s!="")
             <li class="breadcrumb-item">
-              <a class="sub-char btn btn-sm btn-outline-primary fs-6 text-nowrap" href="%prefix;m=MOD_DATA&data=%e.data;%rv;"
+              <a class="sub-char btn btn-sm btn-outline-primary fs-6 text-nowrap" href="%prefix;m=MOD_DATA&data=%escape.e.data;%rv;"
                 title="[*back to index and books]" aria-label="[*back to index and books]">%nn;
                 <i class="fa fa-arrow-down-a-z"></i><span class="d-none d-md-inline ms-1">[*alphabetical index]</span></a>
             </li>
             %foreach;substring.s.6;
               <li class="breadcrumb-item">
                 <a class="sub-char btn btn-sm btn-outline-primary fs-6 font-monospace text-nowrap"
-                  href="%prefix;m=MOD_DATA&data=%e.data;&s=%encode.substr;%rv;">%visual_spaces.escape.substr;</a>
+                  href="%prefix;m=MOD_DATA&data=%escape.e.data;&s=%encode.substr;%rv;">%visual_spaces.escape.substr;</a>
               </li>
             %end;
             %if;(len_s>6)<li class="breadcrumb-item">…</li>%end;
@@ -118,7 +124,7 @@
           %if;(range_from!="")
             <li class="breadcrumb-item">
               <a class="sub-char btn btn-sm btn-outline-primary fs-6 text-nowrap%if;(e.s!="") font-monospace%end;"
-                href="%prefix;m=MOD_DATA&data=%e.data;&s=%encode.current_s;%rv;">%nn;
+                href="%prefix;m=MOD_DATA&data=%escape.e.data;&s=%encode.current_s;%rv;">%nn;
                 %if;(e.s="")<i class="fa fa-arrow-down-a-z me-1"></i>[*alphabetical index]%else;%visual_spaces.escape.current_s;%end;</a>
             </li>
           %end;
@@ -159,7 +165,7 @@
       %foreach;entry;
         <h3 class="subtitle d-flex align-items-center fs-5 pb-1 mx-3 mt-2" id="_%escape.entry_ini;">
           <span class="font-monospace">%nn;
-            %if;(entry_ini!=e.s)<a href="%prefix;m=MOD_DATA&data=%e.data;&s=%encode.entry_ini;%rv;"
+            %if;(entry_ini!=e.s)<a href="%prefix;m=MOD_DATA&data=%escape.e.data;&s=%encode.entry_ini;%rv;"
               title="%entry_label;">%end;%nn;
             %visual_spaces.escape.entry_ini;%nn;
             %if;(entry_ini!=e.s)</a>%end;
@@ -171,18 +177,14 @@
           %foreach;value;
             %if;new_head;<li class="book-head">%escape.rev_head;</li>%end;
             <li class="px-2%if;(e.data="src") position-relative%end;" id="k%entry_key;">
-              %if;(is_modified and entry_blank and (e.data="fn" or e.data="sn"))
-                <div class="alert alert-warning mt-2">[*book blank name]</div>
-              %end;
               <div class="d-flex align-items-baseline gap-1">
                 <div class="flex-grow-1">
-                  <a class="btn-link%if;(e.data!="src") d-block%else; stretched-link%end;%if;(entry_blank and (e.data="fn" or e.data="sn")) fw-bold%end;"
+                  <a class="btn-link %if;(e.data!="src")d-block%else;position-absolute top-0 start-0 w-100 h-100%end;%if;(entry_blank and (e.data="fn" or e.data="sn")) fw-bold%end;"
+                     %if;(e.data="src")aria-label="%escape.printable.entry_value;"%end;
                      %if;wizard;role="button"
-                       %if;(e.data!="src")title="[*modify]" data-bs-toggle="tooltip"%else;aria-label="[*modify]"%end;
-                       href="%prefix;m=MOD_DATA&data=%e.data;&key=%entry_key;&s=%encode.current_s;%rv;%if;(range_from!="")&from=%encode.range_from;&to=%encode.range_to;%end;"
+                       href="%prefix;m=MOD_DATA&data=%escape.e.data;&key=%entry_key;&s=%encode.current_s;%rv;%if;(range_from!="")&from=%encode.range_from;&to=%encode.range_to;%end;"
                      %else;
-                       %if;(e.data="src")aria-label="%escape.printable.entry_value;"%end;
-                       href="%prefix;m=L&data=%e.data;&key=%entry_key;&parents=on"
+                       href="%prefix;m=L&data=%escape.e.data;&key=%entry_key;&parents=on"
                      %end;
                      data-entry="%escape.printable.entry_value;" data-n="%entry_records;"%nn;
                      %if;(entry_blank and (e.data="fn" or e.data="sn")) data-blank%end;%nn;
@@ -209,11 +211,10 @@
       %end;
     </div>
     %if;wizard;
-    <form id="book-edit" class="card shadow-lg p-1" method="post" action="%action;"
-      data-error="[*error]" hidden>
+    <form id="book-edit" method="post" action="%action;" data-error="[*error]" hidden>
       %hidden;
       <input type="hidden" name="m" value="MOD_DATA_OK">
-      <input type="hidden" name="data" value="%e.data;">
+      <input type="hidden" name="data" value="%escape.e.data;">
       %if;(rv!="")<input type="hidden" name="o" value="r">%end;
       <input type="hidden" name="key">
       <input type="hidden" name="s" value="%escape.current_s;">
@@ -221,40 +222,47 @@
         <input type="hidden" name="from" value="%escape.range_from;">
         <input type="hidden" name="to" value="%escape.range_to;">
       %end;
-      <div class="book-row">
-        <a class="btn btn-primary text-nowrap" id="book-persons" target="_blank" rel="noopener"
-          href="%prefix;m=L&data=%e.data;&parents=on"
-          data-one="[*linked persons %s:::{n}]0" data-many="[*linked persons %s:::{n}]1"></a>
+      <div class="book-box">
         %if;(e.data="src" or e.data="occu" or e.data="place")
           <textarea class="form-control" id="nx_input" name="nx_input" rows="1"
             maxlength="1000" aria-label="[*modify]" required></textarea>
         %else;
-          <input type="text" class="form-control p-1" id="nx_input" name="nx_input"
+          <input type="text" class="form-control" id="nx_input" name="nx_input"
             maxlength="200" aria-label="[*modify]" required>
         %end;
-        <button type="button" class="btn btn-outline-primary" id="book-ref" aria-expanded="false"
-          title="[*book reference sources]0" aria-label="[*book reference sources]0"><i class="fa fa-globe"></i></button>
-        <button type="submit" class="btn btn-primary" title="[*validate/delete]0">OK</button>
-        <button type="button" class="btn-close" title="[*close]" aria-label="[*close]"></button>
-        <div class="book-extra" hidden>
-          <div class="book-input-text text-body-secondary"></div>
-          %if;(e.data="fn" or e.data="sn")
-            <div class="form-check mt-1">
-              <input class="form-check-input" type="checkbox" id="book-alias"
-                name="%if;(e.data="fn")first_name%else;surname%end;_aliases" value="yes">
-              <label class="form-check-label" for="book-alias">%if;(e.data="fn")[*add the previous name as a first name alias]%else;[*add the previous name as a surname alias]%end;</label>
-            </div>
+        <div class="book-lower">
+          %if;(e.data="place" and b.datalist_communes_fr=1)
+            <div class="book-official" hidden></div>
           %end;
-          <div class="small"><i class="fa fa-hat-wizard fa-xs text-danger me-1"></i>[*help modify data]</div>
+          <div class="book-extra small" hidden>
+            <div class="book-input-text text-body-secondary"></div>
+            %if;(e.data="fn" or e.data="sn")
+              <div class="form-check mt-1">
+                <input class="form-check-input" type="checkbox" id="book-alias"
+                  name="%if;(e.data="fn")first_name%else;surname%end;_aliases" value="yes">
+                <label class="form-check-label" for="book-alias">%if;(e.data="fn")[*add the previous name as a first name alias]%else;[*add the previous name as a surname alias]%end;</label>
+              </div>
+            %end;
+            <div><i class="fa fa-hat-wizard fa-xs text-danger me-1"></i>[*help modify data]</div>
+          </div>
+          <div class="book-warn alert alert-warning py-1 px-2 mt-1 mb-0" role="alert" hidden></div>
+          %if;(e.data="fn" or e.data="sn")
+            <div class="book-quest alert alert-info py-1 px-2 mt-1 mb-0" hidden>%nn;
+              %if;(e.data="fn")[*book half unknown]0%else;[*book half unknown]1%end;</div>
+            <div class="book-blank alert alert-warning py-1 px-2 mt-1 mb-0" hidden>[*book blank name]</div>
+          %end;
         </div>
-        <div class="book-warn alert alert-warning py-1 px-2 mt-1 mb-0" role="alert" hidden></div>
-        %if;(e.data="fn" or e.data="sn")
-          <div class="book-quest alert alert-info py-1 px-2 mt-1 mb-0" hidden>%nn;
-            %if;(e.data="fn")[*book half unknown]0%else;[*book half unknown]1%end;</div>
-          <div class="book-blank alert alert-warning py-1 px-2 mt-1 mb-0" hidden>[*book blank name]</div>
-        %end;
       </div>
-      <div class="book-ref card shadow-lg small px-3 py-2" aria-live="polite" hidden
+      <div class="book-buttons">
+        <button type="button" class="btn btn-sm btn-outline-primary" id="book-ref" aria-expanded="false"
+          title="[*book reference sources]0" aria-label="[*book reference sources]0"><i class="fa fa-globe"></i></button>
+        <a class="btn btn-sm btn-outline-primary" id="book-persons" target="_blank" rel="noopener"
+          href="%prefix;m=L&data=%escape.e.data;&parents=on"
+          data-one="[*linked persons %s:::{n}]0" data-many="[*linked persons %s:::{n}]1"></a>
+        <button type="submit" class="btn btn-sm btn-primary" title="[*validate/delete]0">OK</button>
+        <button type="button" class="btn-close" title="[*close]" aria-label="[*close]"></button>
+      </div>
+      <div class="book-ref card shadow small px-3 py-2" aria-live="polite" hidden
         data-cities="[*book reference sources]1" data-places="[*book reference sources]2"
         data-none="[*book reference sources]3" data-same="[*book reference sources]4"
         data-near="[*book reference sources]5" data-use="[*book reference sources]6"%nn;
@@ -268,7 +276,7 @@
     <div id="book-index">
       %foreach;entry;
         %if;page_first;<div class="book-set">%end;
-          <a%if;script; class="%script_class;"%end; href="%prefix;m=MOD_DATA&data=%e.data;%rv;%entry_page;"
+          <a%if;script; class="%script_class;"%end; href="%prefix;m=MOD_DATA&data=%escape.e.data;%rv;%entry_page;"
             title="%entry_label;%if;script; (%script_title;)%end;" aria-label="%entry_label;">
             <span class="fs-3 lh-1 font-monospace">%visual_spaces.escape.entry_ini_display;</span>
             <span class="text-nowrap %if;(entry_count>=nb_max)fw-bold text-warning-emphasis%else;text-body-secondary%end;">%entry_nb;</span>

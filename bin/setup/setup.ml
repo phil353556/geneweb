@@ -24,7 +24,6 @@ let bin_dir = ref default_bin_dir
 let lang_param = ref ""
 let bname = ref ""
 let no_o = ref true
-let command = ref ""
 let debug = ref false
 let daemon = ref false
 let comm_log = Filename.concat (Sys.getcwd ()) "comm.log"
@@ -51,15 +50,18 @@ let printer_conf conn =
 let gwsetup_config () =
   let path_info =
     [
-      ("gwsetup:", Sys.argv.(0));
-      ("working_dir:", Sys.getcwd ());
-      ("setup_dir:", !setup_dir);
-      ("bin_dir:", !bin_dir);
-      ("bases_dir:", get_bases_dir ());
+      ("gwsetup", Sys.argv.(0));
+      ("working_dir", Sys.getcwd ());
+      ("setup_dir", !setup_dir);
+      ("bin_dir", !bin_dir);
+      ("bases_dir", get_bases_dir ());
     ]
   in
-  let pp_br = Fmt.any "<br>" in
-  Fmt.str "%a" Fmt.(list ~sep:pp_br @@ pair string string) path_info
+  let pp_item ppf (k, v) =
+    Fmt.pf ppf "<dt>%s</dt><dd><code>%s</code></dd>" k
+      (Util.escape_html v :> string)
+  in
+  Fmt.str {|<dl class="gws-env">%a</dl>|} Fmt.(list ~sep:nop pp_item) path_info
 
 let slashify s = String.map (function '\\' -> '/' | c -> c) s
 
@@ -68,6 +70,9 @@ let slashify_linux_dos s =
 
 let decode s = Mutil.decode (Adef.encoded s)
 let encode s = (Mutil.encode s :> string)
+
+(* values coming from the request are printed into HTML: escape them *)
+let esc s = (Util.escape_html s :> string)
 
 let rec list_remove_assoc x = function
   | (x1, y1) :: l -> if x = x1 then l else (x1, y1) :: list_remove_assoc x l
@@ -87,39 +92,7 @@ let pp_stringify ppf s =
 
 let stringify s = Format.asprintf "%a" pp_stringify s
 
-module Command : sig
-  type t
-
-  val make : output:string -> path:string -> args:string list -> t
-  val pp : Format.formatter -> t -> unit
-  val run : t -> Unix.process_status
-  val is_failure : Unix.process_status -> bool
-end = struct
-  type t = { path : string; args : string list; output : string }
-
-  let close_noerr fd = try Unix.close fd with Unix.Unix_error _ -> ()
-
-  let is_failure status =
-    match status with
-    | Unix.WEXITED 0 -> false
-    | Unix.WEXITED _ | Unix.WSIGNALED _ | Unix.WSTOPPED _ -> true
-
-  let run { path; args; output } =
-    let fd = Unix.openfile output [ O_WRONLY; O_CREAT; O_TRUNC ] 0o755 in
-    Fun.protect ~finally:(fun () -> close_noerr fd) @@ fun () ->
-    let argv = Array.of_list (path :: args) in
-    let pid = Unix.create_process path argv Unix.stdin fd fd in
-    let (_ : int), status = Unix.waitpid [] pid in
-    status
-
-  let pp ppf { path; args; output } =
-    let pp_sep ppf () = Format.fprintf ppf " " in
-    Format.fprintf ppf "%a %a >%s 2>&1" pp_stringify path
-      (Format.pp_print_list ~pp_sep pp_stringify)
-      args output
-
-  let[@inline] make ~output ~path ~args = { path; args; output }
-end
+module Command = SetupCmd.Command
 
 let transl conf w =
   try Hashtbl.find conf.lexicon w with Not_found -> "[" ^ w ^ "]"
@@ -152,13 +125,13 @@ let trailer conn _conf =
   Output.print_sstring printer_conf
     {|<a href="https://github.com/geneweb/geneweb/">|};
   Output.print_sstring printer_conf
-    {|<img src="images/logo_bas.png" style="border:0"></a>|};
+    {|<img src="images/logo_bas.png" width="100" height="33" alt="GeneWeb"></a>|};
   Output.print_sstring printer_conf {| Version |};
   Output.print_sstring printer_conf Version.ver;
   Output.print_sstring printer_conf {| commit |};
   Output.print_sstring printer_conf Version.commit_id;
   Output.print_sstring printer_conf
-    "–  Copyright &copy;INRIA 1998-2006</em></div></div></body></html>"
+    " – Copyright &copy; INRIA 1998-2006</em></div></div></body></html>"
 
 let header conn conf title =
   let printer_conf = printer_conf conn in
@@ -193,11 +166,17 @@ let create_env s =
   in
   List.map (separate 0) (get_assoc 0 0)
 
+(* the options a form may give several times, as key1, key2, ...; only
+   these: an option name may itself end with a digit (-invalid-utf8) *)
+let repeatable = [ "key"; "sn"; "sep"; "o" ]
+
 let numbered_key k =
   if k = "" then None
   else
     match k.[String.length k - 1] with
-    | '1' .. '9' as c -> Some (String.sub k 0 (String.length k - 1), c)
+    | '1' .. '9' as c ->
+        let base = String.sub k 0 (String.length k - 1) in
+        if List.mem base repeatable then Some (base, c) else None
     | _ -> None
 
 let parameters env =
@@ -208,22 +187,11 @@ let parameters env =
         let k = strip_spaces (decode k) in
         let s = strip_spaces (decode s) in
         match numbered_key k with
-        | Some (k, '1') ->
-            let comm, env =
-              let rec loop2 acc = function
-                | (k1, s1) :: env as genv -> (
-                    match numbered_key k1 with
-                    | Some (k1, _) when k1 = k ->
-                        let s1 = strip_spaces (decode s1) in
-                        let acc = if s1 = "" then acc else s1 :: acc in
-                        loop2 acc env
-                    | _ -> (acc, genv))
-                | [] -> (acc, [])
-              in
-              loop2 (s :: ("-" ^ k) :: comm) env
-            in
-            loop comm env
-        | _ -> (
+        | Some (k, _) ->
+            (* key1, key2, ...: an option given several times, e.g.
+               key1=A;key2=B -> -key A -key B; empty fields are skipped *)
+            loop (if s = "" then comm else s :: ("-" ^ k) :: comm) env
+        | None -> (
             match k with
             (* k with some parameter *)
             | "anon" when s <> "" ->
@@ -232,8 +200,6 @@ let parameters env =
             | "anon_a" when s <> "" -> loop (s :: comm) env
             | "anon_b" when s <> "" -> loop (s :: comm) env
             | "bd" -> loop comm env
-            | "a" when s <> "" && s <> "on" -> loop (s :: "-d" :: comm) env
-            | "d" when s <> "" && s <> "on" -> loop (s :: "-d" :: comm) env
             | "fn_a" -> loop comm env
             | "fn_b" -> loop comm env
             | "i" when s <> "" -> loop (s :: "-i" :: comm) env
@@ -250,7 +216,6 @@ let parameters env =
                   no_o := false;
                   loop (out :: "-o" :: comm) env
             | "ot" when s <> "" -> s :: "-o" :: comm
-            | "o1" when s <> "" -> s :: "-o" :: comm
             | "oc_a" -> loop comm env
             | "oc_b" -> loop comm env
             | "od" -> loop comm env
@@ -296,7 +261,7 @@ let conf_with_env conf k v = { conf with env = list_replace k v conf.env }
 
 let all_db dir =
   match Sys.readdir dir with
-  | exception Unix.Unix_error _ ->
+  | exception (Sys_error _ | Unix.Unix_error _) ->
       Printf.eprintf "all_db: cannot open directory %S\n%!" dir;
       []
   | files ->
@@ -310,6 +275,135 @@ let all_db dir =
 
 let selected env =
   List.fold_right (fun (k, v) env -> if v = "on_" then k :: env else env) env []
+
+(* [name] comes from the request: accept only a valid name of a base that
+   exists in the bases directory *)
+let is_existing_base name =
+  Mutil.good_name name && List.mem name (all_db @@ get_bases_dir ())
+
+(* The forms of a tool. Only their fields become options of the tool: the
+   request cannot add an option that the form does not offer. *)
+let forms_of_comm = function
+  | "gwc" -> [ "lang/gwc.htm"; "lang/simple.htm" ]
+  | "ged2gwb" -> [ "lang/ged2gwb.htm"; "lang/simple.htm" ]
+  | "gwfixbase" -> [ "lang/gwfix.htm" ]
+  | comm -> [ "lang/" ^ comm ^ ".htm" ]
+
+let form_fields_cache = Hashtbl.create 17
+
+let allowed_fields comm =
+  match Hashtbl.find_opt form_fields_cache comm with
+  | Some l -> l
+  | None ->
+      let l =
+        [ "anon"; "lang"; "opt"; "o" ]
+        @ List.concat_map
+            (SetupCmd.form_fields ~read:Statics.read)
+            (forms_of_comm comm)
+      in
+      Hashtbl.add form_fields_cache comm l;
+      l
+
+let allowed_env comm env =
+  let allowed = allowed_fields comm in
+  List.filter
+    (fun (k, v) ->
+      let k = strip_spaces (decode k) in
+      let ok = List.mem k allowed in
+      if (not ok) && strip_spaces (decode v) <> "" then
+        Printf.eprintf "%s: field %S is not in its form, ignored\n%!" comm k;
+      ok)
+    env
+
+let tool_args conf = parameters (allowed_env conf.comm conf.env)
+
+let tool name args =
+  SetupCmd.run
+    (Command.make ~output:comm_log ~path:(!bin_dir // name)
+       ~args:("-bd" :: get_bases_dir () :: args))
+
+(* the .gw files of cleanup and merge: in the bases directory, named after
+   the base, so that the confirmation page shows the very paths used *)
+let tmp_dir () = get_bases_dir () // "gwsetup_tmp"
+let tmp_gw b = tmp_dir () // ("gwsetup_" ^ b ^ ".gw")
+let remove_gw gw = SetupCmd.[ Remove_file gw; Remove_file (gw ^ "o") ]
+
+let cleanup_plan b =
+  let old_dir = get_bases_dir () // "old" in
+  let gw = tmp_gw b in
+  SetupCmd.(
+    [
+      Mkdir (tmp_dir ());
+      tool "gwu" [ b; "-o"; gw ];
+      Mkdir old_dir;
+      Remove_tree (old_dir // (b ^ ".gwb"));
+      Rename (base_path (b ^ ".gwb"), old_dir // (b ^ ".gwb"));
+      tool "gwc" [ gw; "-nofail"; "-o"; b ];
+    ]
+    @ remove_gw gw)
+
+let merge_plan out bases =
+  let gws = List.map (fun b -> (b, tmp_gw b)) bases in
+  let rec gwc_args = function
+    | [] -> []
+    | [ (_, gw) ] -> [ gw ]
+    | (_, gw) :: l -> gw :: "-sep" :: gwc_args l
+  in
+  let gwu (b, gw) =
+    (* gwu exits with 1 when it only warns *)
+    match tool "gwu" [ b; "-o"; gw ] with
+    | SetupCmd.Run r -> SetupCmd.Run { r with ok = [ 0; 1 ] }
+    | step -> step
+  in
+  (SetupCmd.Mkdir (tmp_dir ()) :: List.map gwu gws)
+  @ [ tool "gwc" ("-f" :: "-o" :: out :: gwc_args gws) ]
+  @ List.concat_map (fun (_, gw) -> remove_gw gw) gws
+
+(* The plan of the operation [conf.comm]: what the confirmation page shows
+   (%X) and what the operation runs. *)
+let plan conf =
+  let anon = strip_spaces (s_getenv conf.env "anon") in
+  match conf.comm with
+  | "gwfixbase" ->
+      let args = tool_args conf in
+      let args = if List.mem "-dry-run" args then args else "-apply" :: args in
+      [ tool "gwfixbase" args ]
+  | "ged2gwb" ->
+      (* "" encloses the usual first name in the GEDCOM first names *)
+      [ tool "ged2gwb" ("-fne" :: "\"\"" :: tool_args conf) ]
+  | "gwc" ->
+      (* -bnotes is for the next file: before the files *)
+      let rec split = function
+        | "-bnotes" :: v :: l ->
+            let b, l = split l in
+            ("-bnotes" :: v :: b, l)
+        | x :: l ->
+            let b, l = split l in
+            (b, x :: l)
+        | [] -> ([], [])
+      in
+      let bnotes, args = split (tool_args conf) in
+      [ tool "gwc" (bnotes @ args) ]
+  | "reindex" ->
+      if is_existing_base anon then [ tool "gwc" [ "-reindex"; anon ] ] else []
+  | ( "gwu" | "gwb2ged" | "consang" | "update_nldb" | "cache_files" | "connex"
+    | "anoma" | "gwdiff" ) as comm ->
+      [ tool comm (tool_args conf) ]
+  | "cleanup" | "cleanup_1" ->
+      if is_existing_base anon then cleanup_plan anon else []
+  | "merge" | "merge_1" ->
+      let out = strip_spaces (s_getenv conf.env "o") in
+      let bases = List.filter is_existing_base (selected conf.env) in
+      if Mutil.good_name out && List.length bases >= 2 then merge_plan out bases
+      else []
+  | "delete" | "delete_1" ->
+      List.filter_map
+        (fun (k, v) ->
+          if v = "del" && is_existing_base k then
+            Some (SetupCmd.Remove_tree (base_path (k ^ ".gwb")))
+          else None)
+        conf.env
+  | _ -> []
 
 let parse_upto lim =
   let rec loop len (strm__ : _ Stream.t) =
@@ -356,24 +450,135 @@ let referer conf = Header.extract_param "referer: " '\r' conf.request
 
 (* this set of macros are used within translations, hence the repeat of some *)
 (* like %l, %L, %P, ... and they may be different! %G  *)
+
+(* the jobs: operations run in the background, see SetupCmd.Job *)
+let jobs_root () = Filename.dirname comm_log // "gwsetup_jobs"
+
+(* The confirmation pages carry a token used once: reloading the page that
+   answered "Run", or a link to an operation, does not run it again. Tokens
+   are files, since on Windows each request is served by a new process. *)
+let tokens_dir () = jobs_root () // "tokens"
+
+let new_token () =
+  let dir = tokens_dir () in
+  SetupCmd.mkdir_p dir;
+  (* the tokens of the confirmation pages left for a day are dropped *)
+  (match Sys.readdir dir with
+  | exception Sys_error _ -> ()
+  | l ->
+      Array.iter
+        (fun f ->
+          let f = dir // f in
+          match Unix.stat f with
+          | st when Unix.time () -. st.Unix.st_mtime > 86400. -> (
+              try Sys.remove f with Sys_error _ -> ())
+          | _ -> ()
+          | exception Unix.Unix_error _ -> ())
+        l);
+  Random.self_init ();
+  let t =
+    Digest.to_hex
+      (Digest.string
+         (Printf.sprintf "%.6f %d %d %d" (Unix.gettimeofday ()) (Unix.getpid ())
+            (Random.bits ()) (Random.bits ())))
+  in
+  close_out (open_out_bin (dir // t));
+  t
+
+let use_token conf =
+  match p_getenv conf.env "token" with
+  | Some t when SetupCmd.Job.valid_id t -> (
+      try
+        Sys.remove (tokens_dir () // t);
+        true
+      with Sys_error _ -> false)
+  | _ -> false
+
+(* %Y: what the list of the bases tells about the base [anon]: size, last
+   change, date of the anomalies report, operation running on it *)
+let base_info conf =
+  let b = strip_spaces (s_getenv conf.env "anon") in
+  if not (Mutil.good_name b) then ""
+  else
+    let dir = base_path (b ^ ".gwb") in
+    let date t =
+      let tm = Unix.localtime t in
+      Printf.sprintf "%04d-%02d-%02d" (tm.tm_year + 1900) (tm.tm_mon + 1)
+        tm.tm_mday
+    in
+    let size, mtime =
+      match Sys.readdir dir with
+      | exception Sys_error _ -> (0, 0.)
+      | files ->
+          Array.fold_left
+            (fun (size, mtime) f ->
+              match Unix.stat (dir // f) with
+              | { Unix.st_kind = Unix.S_REG; st_size; st_mtime; _ } ->
+                  (size + st_size, Float.max mtime st_mtime)
+              | _ -> (size, mtime)
+              | exception Unix.Unix_error _ -> (size, mtime))
+            (0, 0.) files
+    in
+    let mb = float size /. 1048576. in
+    let parts =
+      (if size = 0 then []
+       else [ (if mb < 1. then "< 1 MB" else Printf.sprintf "%.0f MB" mb) ])
+      @ (if mtime = 0. then []
+         else [ transl conf "gwsetup: modified" ^ " " ^ date mtime ])
+      @
+      match Unix.stat (dir // "config" // "anomalies.jsonl") with
+      | st ->
+          [
+            Printf.sprintf
+              "<a href=\"http://%s:%s/%s?w=w&amp;m=ANOMA\">%s</a> %s"
+              (server_string conf) (string_of_int !gwd_port) b
+              (esc (transl conf "gwsetup: anomalies"))
+              (date st.Unix.st_mtime);
+          ]
+      | exception Unix.Unix_error _ -> []
+    in
+    let running =
+      List.find_opt
+        (fun (_, (j : SetupCmd.Job.t), st) ->
+          (match st with SetupCmd.Job.Running _ -> true | _ -> false)
+          && List.mem b j.bases)
+        (SetupCmd.Job.list (jobs_root ()))
+    in
+    let parts =
+      match running with
+      | Some (id, _, _) ->
+          parts
+          @ [
+              Printf.sprintf "<a href=\"job?lang=%s;id=%s\">%s</a>" conf.lang id
+                (esc (transl conf "gwsetup: running"));
+            ]
+      | None -> parts
+    in
+    if parts = [] then ""
+    else
+      " <span class=\"gws-base-info\">("
+      ^ String.concat " &middot; " parts
+      ^ ")</span>"
+
 let macro conf = function
   | '/' -> if Sys.unix then "/" else "\\"
-  | 'a' -> strip_spaces (s_getenv conf.env "anon")
+  | 'a' -> esc @@ strip_spaces (s_getenv conf.env "anon")
   | 'A' ->
       (* see %A below *)
       let o = strip_spaces (s_getenv conf.env "o") in
       let a = strip_spaces (s_getenv conf.env "anon") in
-      if o <> "" then o else a
+      esc (if o <> "" then o else a)
   | 'c' -> stringify !setup_dir
   | 'd' -> conf.comm
-  | 'i' -> strip_spaces (s_getenv conf.env "i")
+  | 'i' -> esc @@ strip_spaces (s_getenv conf.env "i")
   | 'l' -> conf.lang
   | 'm' -> server_string conf
-  | 'n' -> referer conf
-  | 'o' -> strip_spaces (s_getenv conf.env "o")
+  | 'n' -> esc @@ referer conf
+  | 'o' -> esc @@ strip_spaces (s_getenv conf.env "o")
   | 'O' ->
-      Filename.remove_extension
-        (Filename.basename (strip_spaces (s_getenv conf.env "o")))
+      esc
+      @@ Filename.remove_extension
+           (Filename.basename (strip_spaces (s_getenv conf.env "o")))
   | 'p' ->
       let pp_sep ppf () = Format.fprintf ppf " " in
       Format.asprintf "%a"
@@ -382,7 +587,7 @@ let macro conf = function
   | 'q' -> Version.ver
   | 'u' -> Filename.dirname (abs_setup_dir ())
   | 'x' -> stringify !bin_dir
-  | 'v' -> strip_spaces (s_getenv conf.env "odir")
+  | 'v' -> esc @@ strip_spaces (s_getenv conf.env "odir")
   | 'w' -> slashify @@ get_bases_dir ()
   | 'z' -> string_of_int !port
   | 'D' -> transl conf "!doc"
@@ -502,6 +707,72 @@ let rec split_string acc s =
           (String.sub s (i + 1) (String.length s - i - 1))
     | _ -> acc ^ s
 
+(* the end of a file: its last [lines] lines within its last [bytes] bytes,
+   so that a large log (gwc on a large base) is not read whole *)
+let tail_file ?(bytes = 1_000_000) ?lines path =
+  match open_in_bin path with
+  | exception Sys_error _ -> ""
+  | ic -> (
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) @@ fun () ->
+      let len = in_channel_length ic in
+      let start = max 0 (len - bytes) in
+      seek_in ic start;
+      let s = really_input_string ic (len - start) in
+      (* drop the line cut by the seek *)
+      let s =
+        if start = 0 then s
+        else
+          match String.index_opt s '\n' with
+          | Some i -> "[...]\n" ^ String.sub s (i + 1) (String.length s - i - 1)
+          | None -> s
+      in
+      match lines with
+      | None -> s
+      | Some n ->
+          let l = String.split_on_char '\n' s in
+          let k = List.length l in
+          if k <= n then s
+          else String.concat "\n" (List.filteri (fun i _ -> i >= k - n) l))
+
+let fmt_secs secs =
+  if secs < 60. then Printf.sprintf "%.1f s" secs
+  else
+    let s = int_of_float secs in
+    Printf.sprintf "%d min %02d s" (s / 60) (s mod 60)
+
+(* the jobs: operations run in the background, see SetupCmd.Job *)
+let jobs_root () = Filename.dirname comm_log // "gwsetup_jobs"
+
+let job_status conf = function
+  | SetupCmd.Job.Running _ -> transl conf "gwsetup: running"
+  | SetupCmd.Job.Done { code = 0; _ } -> transl conf "gwsetup: done"
+  | SetupCmd.Job.Done { code = 143; _ } -> transl conf "gwsetup: stopped"
+  | SetupCmd.Job.Done _ -> transl conf "gwsetup: failed"
+
+let job_secs = function
+  | SetupCmd.Job.Running { started; _ } -> Unix.gettimeofday () -. started
+  | SetupCmd.Job.Done { secs; _ } -> secs
+
+(* %U: the table of the last jobs *)
+let print_jobs conf print =
+  match SetupCmd.Job.list (jobs_root ()) with
+  | [] -> print ("<p>- " ^ esc (transl conf "gwsetup: no job") ^ "\n")
+  | jobs ->
+      print "<table class=\"setup\">\n";
+      List.iteri
+        (fun i (id, (job : SetupCmd.Job.t), st) ->
+          if i < 50 then
+            print
+              (Printf.sprintf
+                 "<tr><td><a \
+                  href=\"job?lang=%s;id=%s\">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>\n"
+                 conf.lang id id (esc job.comm)
+                 (esc (String.concat ", " job.bases))
+                 (esc (job_status conf st))
+                 (fmt_secs (job_secs st))))
+        jobs;
+      print "</table>\n"
+
 let rec copy_from_stream conf print strm =
   try
     while true do
@@ -571,9 +842,9 @@ let rec copy_from_stream conf print strm =
                   if k = "opt" then ()
                   else (
                     print ";";
-                    print k;
+                    print (esc k);
                     print "=";
-                    print s;
+                    print (esc s);
                     ()))
                 conf.env
           | 'f' ->
@@ -605,18 +876,27 @@ let rec copy_from_stream conf print strm =
               (* conf will know bvars from basename.gwf and evars from url *)
               copy_from_stream conf print (Stream.of_string s)
           | 'c' -> print comm_log
-          | 'g' -> print_specific_file conf print comm_log strm
+          | 'g' ->
+              (* the log of the job shown, else the one of the last
+                 operation run in the foreground *)
+              let log =
+                match p_getenv conf.env "gws_log" with
+                | Some f when f <> "" -> f
+                | _ -> comm_log
+              in
+              print_specific_file conf print log strm
           | 'h' ->
               print "<input type=hidden name=lang value=";
               print conf.lang;
               print ">\n";
               List.iter
                 (fun (k, s) ->
-                  if k <> "opt" then (
-                    print "<input type=hidden name=";
-                    print k;
-                    print " value=\"";
-                    print (decode s);
+                  if k <> "opt" && not (String.starts_with ~prefix:"gws_" k)
+                  then (
+                    print "<input type=hidden name=\"";
+                    print (esc k);
+                    print "\" value=\"";
+                    print (esc (decode s));
                     print "\">\n"))
                 conf.env
           | 'j' -> print_selector conf print
@@ -643,6 +923,7 @@ let rec copy_from_stream conf print strm =
               match c with
               | 'A' -> print (macro conf 'A')
               | 'B' -> print (macro conf 'B')
+              | 'Y' -> print (base_info conf)
               | 'C' | 'E' -> (
                   let k, v = get_binding strm in
                   match p_getenv conf.env k with
@@ -712,7 +993,7 @@ let rec copy_from_stream conf print strm =
                     else if bname <> "" then (bname ^ ".gwb") // outfile1
                     else outfile1
                   in
-                  print outfile
+                  print (esc outfile)
               | 'L' ->
                   let lang = get_variable strm in
                   let lang_def = transl conf "!languages" in
@@ -723,14 +1004,27 @@ let rec copy_from_stream conf print strm =
                       (Filename.basename (strip_spaces (s_getenv conf.env "o")))
                   in
                   let fname = slashify_linux_dos fname in
-                  print fname
+                  print (esc fname)
               | 'P' -> print (string_of_int !gwd_port)
               | 'V' | 'F' -> (
                   let k = get_variable strm in
                   match p_getenv conf.env k with
-                  | Some v -> print v
+                  | Some v -> print (esc v)
                   | None -> ())
               | 'W' -> print (gwsetup_config ())
+              | 'U' -> print_jobs conf print
+              | 'T' ->
+                  print "<input type=\"hidden\" name=\"token\" value=\"";
+                  print (new_token ());
+                  print "\">"
+              | 'X' ->
+                  (* the commands the operation will run, as it runs them *)
+                  List.iter
+                    (fun step ->
+                      print "     $ ";
+                      print (esc (SetupCmd.string_of_step step));
+                      print "\n")
+                    (plan conf)
               | _ -> (
                   match p_getenv conf.env (String.make 1 c) with
                   | Some v -> (
@@ -749,31 +1043,27 @@ let rec copy_from_stream conf print strm =
                           print s;
                           print "\"";
                           if v = s then print " checked"
-                      | _ -> print (strip_spaces v))
+                      | _ -> print (esc (strip_spaces v)))
                   | None -> print ("BAD MACRO 2" ^ String.make 1 c)))
           | c -> print (macro conf c))
       | c -> print (String.make 1 c)
     done
   with Stream.Failure -> ()
 
-and print_specific_file conf print fname strm =
+(* print the file as text, escaped: a log is not a template, its [ and %
+   are not translations nor macros; the template between braces is printed
+   when the file is absent or empty *)
+and print_specific_file ?tail conf print fname strm =
   match Stream.next strm with
-  | '{' -> (
+  | '{' ->
       let s = parse_upto '}' strm in
-      match try Some (open_in fname) with Sys_error _ -> None with
-      | Some ic ->
-          Fun.protect
-            ~finally:(fun () -> close_in ic)
-            (fun () ->
-              if in_channel_length ic = 0 then
-                copy_from_stream conf print (Stream.of_string s)
-              else copy_from_stream conf print (Stream.of_channel ic))
-      | None -> copy_from_stream conf print (Stream.of_string s))
+      let content = tail_file ?lines:tail fname in
+      if content = "" then copy_from_stream conf print (Stream.of_string s)
+      else print (esc content)
   | _ -> ()
 
 and print_specific_file_tail conf print fname strm =
-  (* TODO: implement actual tail behaviour (seek to last N lines) *)
-  print_specific_file conf print fname strm
+  print_specific_file ~tail:200 conf print fname strm
 
 and print_selector conf print =
   let sel =
@@ -813,9 +1103,9 @@ and print_selector conf print =
   print "<pre>\n";
   print "     ";
   print "<input type=hidden name=anon value=\"";
-  print sel;
+  print (esc sel);
   print "\">";
-  print sel;
+  print (esc sel);
   let list =
     List.map
       (fun x ->
@@ -849,15 +1139,15 @@ and print_selector conf print =
          List.iter
            (fun (k, v) ->
              if k <> "sel" && k <> "body_prop" then (
-               print k;
+               print (esc k);
                print "=";
-               print v;
+               print (esc v);
                print ";"))
            conf.env;
          print "sel=";
          print (encode d);
          print "\">";
-         print x;
+         print (esc x);
          print "</a>";
          if i = n_by_line then (
            newline ();
@@ -928,11 +1218,50 @@ let print_file bname conn conf =
       Output.printf printer_conf "<ul><li>Unknown page \"%s\".</ul>\n" bname;
       trailer conn conf
 
+let set_env conf k v = conf_with_env conf k (encode v)
+
+(* the result pages result_ok.htm and result_err.htm show the block of
+   [kind]; [ran] is the plan run and its duration in seconds *)
+let result_title = function
+  | "base" -> "Database created"
+  | "anoma" -> "Anomalies analysed"
+  | "connex_notes" | "connex_file" | "connex_log" ->
+      "Connected components identified"
+  | "gwdiff" -> "Differences computed"
+  | "delete" -> "Databases deleted"
+  | "failed" | "conflict" -> "error"
+  | "missing" -> "Missing name"
+  | "name" -> "Incorrect name"
+  | "unknown" -> "Unknown file"
+  | "outdated" -> "Page outdated"
+  | _ -> "Operation completed"
+
+let print_result ?ran ~error kind conn conf =
+  let conf = set_env conf "gws_kind" kind in
+  let conf = set_env conf "gws_title" (transl conf (result_title kind)) in
+  let conf = if error then set_env conf "gws_error" "on" else conf in
+  let conf =
+    match ran with
+    | None -> conf
+    | Some (plan, secs) ->
+        let cmds =
+          List.map (fun st -> "$ " ^ SetupCmd.string_of_step st) plan
+        in
+        let conf = set_env conf "gws_ran" "on" in
+        let conf = set_env conf "gws_cmds" (String.concat "\n" cmds) in
+        let conf = set_env conf "gws_time" (fmt_secs secs) in
+        if error then set_env conf "gws_open" " open" else conf
+  in
+  print_file (if error then "result_err.htm" else "result_ok.htm") conn conf
+
+let ok_page ?ran kind = print_result ?ran ~error:false kind
+let err_page ?ran kind = print_result ?ran ~error:true kind
+
 let error str conn conf =
   let printer_conf = printer_conf conn in
   header conn conf (fun _ ->
       Output.print_sstring printer_conf "Incorrect request");
-  Output.printf printer_conf "<em>%s</em>\n" (String.capitalize_ascii str);
+  Output.printf printer_conf "<em>%s</em>\n" (esc (String.capitalize_ascii str));
   trailer conn conf
 
 let infer_rc conf status =
@@ -946,12 +1275,161 @@ let infer_rc conf status =
     Unix.WEXITED rc
   else status
 
-let exec_f conf ~path args =
-  let args = "-bd" :: get_bases_dir () :: args in
-  let cmd = Command.make ~output:comm_log ~path ~args in
-  Format.eprintf "$ %a@." Command.pp cmd;
-  command := Format.asprintf "%a" Command.pp cmd;
-  infer_rc conf @@ Command.run cmd
+let execute conf plan = SetupCmd.execute ~check:(infer_rc conf) plan
+
+(* execute the plan; returns its status, the steps not run, and what the
+   result page shows of the run *)
+let timed_execute conf plan =
+  let t0 = Unix.gettimeofday () in
+  let st, rest = execute conf plan in
+  (st, rest, (plan, Unix.gettimeofday () -. t0))
+
+(* the bases an operation reads or writes: two jobs on one base cannot run
+   together *)
+let job_bases conf =
+  List.filter Mutil.good_name
+    (strip_spaces (s_getenv conf.env "anon")
+    :: strip_spaces (s_getenv conf.env "o")
+    :: selected conf.env)
+  |> List.sort_uniq compare
+
+(* what the result page of a job shows, from its request *)
+let result_of_job (job : SetupCmd.Job.t) conf =
+  match job.kind with
+  | ("gwu" | "gwb2ged") as kind ->
+      let o = strip_spaces (s_getenv conf.env "o") in
+      let odir = strip_spaces (s_getenv conf.env "odir") in
+      (* a relative -o is relative to -bd *)
+      let conf = set_env conf "gws_file" (base_path o) in
+      let conf = conf_with_env conf "o" (Filename.basename o) in
+      ((if kind = "gwu" && odir <> "" then "gwu_odir" else kind), conf)
+  | "base" ->
+      (* gwc computes the consanguinities only with -cg *)
+      let todo =
+        job.comm <> "gwc" || strip_spaces (s_getenv conf.env "cg") <> "on"
+      in
+      ("base", if todo then set_env conf "gws_consang" "todo" else conf)
+  | kind -> (kind, conf)
+
+(* the page of a job: its progress while it runs, then its result *)
+let job_page conn conf =
+  let id = strip_spaces (s_getenv conf.env "id") in
+  let dir = jobs_root () // id in
+  match if SetupCmd.Job.valid_id id then SetupCmd.Job.load dir else None with
+  | None -> err_page "outdated" conn conf
+  | Some job -> (
+      let jconf = { conf with comm = job.comm; env = job.env } in
+      let jconf = set_env jconf "gws_log" (SetupCmd.Job.log dir) in
+      let jconf = conf_with_env jconf "id" id in
+      match SetupCmd.Job.state dir with
+      | SetupCmd.Job.Running { step; started; _ } as st ->
+          let cmds =
+            List.mapi
+              (fun i s ->
+                (if i < step then "  \u{2713} "
+                 else if i = step then "\u{25b6} "
+                 else "    ")
+                ^ SetupCmd.string_of_step s)
+              job.plan
+          in
+          let jconf = set_env jconf "gws_title" (job_status conf st) in
+          let jconf = set_env jconf "gws_cmds" (String.concat "\n" cmds) in
+          let jconf =
+            set_env jconf "gws_step"
+              (Printf.sprintf "%d/%d" (step + 1) (List.length job.plan))
+          in
+          let jconf =
+            set_env jconf "gws_time"
+              (fmt_secs (Unix.gettimeofday () -. started))
+          in
+          let jconf =
+            set_env jconf "gws_tail"
+              (tail_file ~bytes:65536 ~lines:40 (SetupCmd.Job.log dir))
+          in
+          let jconf =
+            set_env jconf "gws_bases" (String.concat ", " job.bases)
+          in
+          let jconf =
+            match SetupCmd.Job.progress dir with
+            | Some (label, d, t) when t > 0 ->
+                let pct = min 100 (100 * d / t) in
+                let jconf = set_env jconf "gws_pct" (string_of_int pct) in
+                set_env jconf "gws_progress"
+                  (Printf.sprintf "%s %d %%" label pct)
+            | Some (label, _, _) when label <> "" ->
+                set_env jconf "gws_progress" label
+            | _ -> jconf
+          in
+          (* reload the job by its address: the page may answer a POST *)
+          let jconf =
+            set_env jconf "gws_refresh"
+              (Printf.sprintf "3;url=job?lang=%s;id=%s" conf.lang id)
+          in
+          print_file "job.htm" conn jconf
+      | SetupCmd.Job.Done { code; secs; _ } ->
+          let ran = (job.plan, secs) in
+          if code = 0 then
+            let kind, jconf = result_of_job job jconf in
+            ok_page ~ran kind conn jconf
+          else if code = 143 then err_page ~ran "stopped" conn jconf
+          else err_page ~ran "failed" conn jconf)
+
+let job_stop conn conf =
+  let id = strip_spaces (s_getenv conf.env "id") in
+  if SetupCmd.Job.valid_id id then (
+    Printf.eprintf "job %s: stopped\n%!" id;
+    SetupCmd.Job.stop (jobs_root () // id));
+  job_page conn conf
+
+let jobs conn conf = print_file "jobs.htm" conn conf
+
+(* run [plan] in the background (see SetupCmd.Job) and show its page; the
+   result page of [kind] follows when it ends *)
+let launch ?(rescue = []) kind conn conf plan =
+  let bases = job_bases conf in
+  let busy =
+    List.find_opt
+      (fun (_, (j : SetupCmd.Job.t), st) ->
+        (match st with SetupCmd.Job.Running _ -> true | _ -> false)
+        && List.exists (fun b -> List.mem b j.bases) bases)
+      (SetupCmd.Job.list (jobs_root ()))
+  in
+  match busy with
+  | Some (id, _, _) -> err_page "busy" conn (set_env conf "gws_job" id)
+  | None ->
+      (* the operations that build a base: on Windows the base tells
+         whether the last tool succeeded *)
+      let win_out =
+        if kind <> "base" then None
+        else
+          let o = strip_spaces (s_getenv conf.env "o") in
+          let b =
+            if o <> "" then o else strip_spaces (s_getenv conf.env "anon")
+          in
+          Some (base_path (b ^ ".gwb"))
+      in
+      let job =
+        {
+          SetupCmd.Job.comm = conf.comm;
+          env = conf.env;
+          kind;
+          bases;
+          plan;
+          rescue;
+          win_out;
+        }
+      in
+      SetupCmd.Job.prune (jobs_root ());
+      let id, dir = SetupCmd.Job.create ~root:(jobs_root ()) job in
+      Printf.eprintf "job %s: started\n%!" id;
+      SetupCmd.Job.launch ~exe:Sys.executable_name dir;
+      job_page conn (conf_with_env conf "id" id)
+
+(* run the plan of the operation in the background *)
+let run_plan kind conn conf =
+  match plan conf with
+  | [] -> err_page "missing" conn conf
+  | plan -> launch kind conn conf plan
 
 let out_name_of_ged in_file =
   let f = Filename.basename in_file in
@@ -1006,11 +1484,9 @@ let simple conn conf =
       lexicon = conf.lexicon;
     }
   in
-  if ged <> "" && not (Sys.file_exists ged) then
-    print_file "err_unkn.htm" conn conf
-  else if out_file = "" then print_file "err_miss.htm" conn conf
-  else if not (Mutil.good_name out_file) then
-    print_file "err_name.htm" conn conf
+  if ged <> "" && not (Sys.file_exists ged) then err_page "unknown" conn conf
+  else if out_file = "" then err_page "missing" conn conf
+  else if not (Mutil.good_name out_file) then err_page "name" conn conf
   else print_file "create.htm" conn conf
 
 let gwc_or_ged2gwb out_name_of_in_name conn conf =
@@ -1035,76 +1511,47 @@ let gwc_or_ged2gwb out_name_of_in_name conn conf =
   let conf = conf_with_env conf "body_prop" "" in
   let conf = conf_with_env conf "fname" "" in
   let conf = conf_with_env conf "o" out_file in
-  if in_file = "" || out_file = "" then print_file "err_miss.htm" conn conf
+  if in_file = "" || out_file = "" then err_page "missing" conn conf
   else if (not (Sys.file_exists in_file)) && not (String.contains fname '*')
-  then print_file "err_unkn.htm" conn conf
-  else if not (Mutil.good_name out_file) then
-    print_file "err_name.htm" conn conf
+  then err_page "unknown" conn conf
+  else if not (Mutil.good_name out_file) then err_page "name" conn conf
   else print_file "create.htm" conn conf
 
-let gwc_check conn conf =
-  let conf = { conf with env = ("nofail", "on") :: conf.env } in
-  gwc_or_ged2gwb out_name_of_gw conn conf
-
+(* -nofail is a checkbox of gwc.htm, checked by default *)
+let gwc_check conn conf = gwc_or_ged2gwb out_name_of_gw conn conf
 let ged2gwb_check conf = gwc_or_ged2gwb out_name_of_ged conf
 
-let gwc conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // "gwc") @@ parameters conf.env in
-  let gwo = strip_spaces (s_getenv conf.env "anon") ^ "o" in
-  (try Sys.remove gwo with Sys_error _ -> ());
-  Printf.eprintf "\n";
-  flush stderr;
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file "create_ok.htm" conn conf
-
+(* the .gwo files are removed by gwc itself with -gwo, a checkbox of gwc.htm *)
+let gwc = run_plan "base"
 let gwdiff_check conn conf = print_file "confirm.htm" conn conf
-
-let gwdiff ok_file conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // conf.comm) @@ parameters conf.env in
-  Printf.eprintf "\n";
-  flush stderr;
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
-
+let gwdiff = run_plan
 let gwfixbase_check = print_file "confirm.htm"
-
-let gwfixbase ok_file conn conf =
-  let args = parameters conf.env in
-  let args = if List.mem "-dry-run" args then args else "-apply" :: args in
-  let rc = exec_f conf ~path:(!bin_dir // conf.comm) args in
-  Printf.eprintf "\n";
-  flush stderr;
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
+let gwfixbase = run_plan
 
 let cache_files_check conn conf =
   let in_base =
     match p_getenv conf.env "anon" with Some f -> strip_spaces f | None -> ""
   in
-  if in_base = "" then print_file "err_miss.htm" conn conf
+  if in_base = "" then err_page "missing" conn conf
   else print_file "confirm.htm" conn conf
 
-let cache_files ok_file conn conf =
-  let rc =
-    exec_f conf ~path:(!bin_dir // "cache_files") @@ parameters conf.env
-  in
-  flush stderr;
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
-
+let cache_files = run_plan
 let connex_check conn conf = print_file "confirm.htm" conn conf
 
 (* anoma checks an existing base and writes its anomalies report, which gwd
    shows with m=ANOMA (gwc and ged2gwb write it themselves while building) *)
-let anoma ok_file conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // "anoma") @@ parameters conf.env in
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
+let anoma = run_plan
 
-let connex ok_file conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // "connex") @@ parameters conf.env in
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
+(* connex writes into the notes of the base (-o /notes_d/connex.txt, see
+   parameters) or into a file *)
+let connex conn conf =
+  let kind =
+    match strip_spaces (s_getenv conf.env "o") with
+    | "/notes_d/connex.txt" -> "connex_notes"
+    | "choice" -> "connex_file"
+    | _ -> "connex_log"
+  in
+  run_plan kind conn conf
 
 let gwu_or_gwb2ged_check suffix conn conf =
   let in_file =
@@ -1138,79 +1585,57 @@ let gwu_or_gwb2ged_check suffix conn conf =
   let conf = conf_with_env conf "od" "" in
   let conf = conf_with_env conf "odir" odir in
   let conf = conf_with_env conf "o" out_file in
-  if in_file = "" then print_file "err_miss.htm" conn conf
+  if in_file = "" then err_page "missing" conn conf
   else print_file "confirm.htm" conn conf
 
-let gwb2ged_or_gwu_1 ok_file conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // conf.comm) @@ parameters conf.env in
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else
-    let conf =
-      conf_with_env conf "o" (Filename.basename (s_getenv conf.env "o"))
-    in
-    print_file ok_file conn conf
-
+(* the file written is shown by [result_of_job] *)
+let gwb2ged_or_gwu_1 = run_plan
 let gwu_check = gwu_or_gwb2ged_check ".gw"
-let gwu = gwb2ged_or_gwu_1 "gwu_ok.htm"
+let gwu = gwb2ged_or_gwu_1 "gwu"
 let gwb2ged_check = gwu_or_gwb2ged_check ".ged"
-let gwb2ged = gwb2ged_or_gwu_1 "gwb2ged_ok.htm"
+let gwb2ged = gwb2ged_or_gwu_1 "gwb2ged"
 
 let check_anon_base conn conf =
   let in_f =
     match p_getenv conf.env "anon" with Some f -> strip_spaces f | None -> ""
   in
-  if in_f = "" then print_file "err_miss.htm" conn conf
+  if in_f = "" then err_page "missing" conn conf
   else print_file "confirm.htm" conn conf
 
 let consang_check = check_anon_base
 let update_nldb_check = check_anon_base
 
+let bad_base_name name conn conf =
+  err_page "name" conn { conf with env = ("o", name) :: conf.env }
+
 let cleanup conn conf =
   let in_base =
     match p_getenv conf.env "anon" with Some f -> strip_spaces f | None -> ""
   in
-  let conf = { conf with comm = "." } in
-  if in_base = "" then print_file "err_miss.htm" conn conf
+  let conf = { conf with comm = "cleanup" } in
+  if in_base = "" then err_page "missing" conn conf
+  else if not (is_existing_base in_base) then bad_base_name in_base conn conf
   else print_file "cleanup1.htm" conn conf
 
 let cleanup_1 conn conf =
-  let in_base =
-    match p_getenv conf.env "anon" with Some f -> strip_spaces f | None -> ""
-  in
-  let in_base_path = base_path in_base in
-  let in_base_dir = in_base ^ ".gwb" in
-  let in_base_dir_path = in_base_path ^ ".gwb" in
-  let old_dir = get_bases_dir () // "old" in
-  (* Use a uniquely-named temp file in the system temp dir — completely
-     independent of bases_dir and cwd. Tools get bare base names; exec_f
-     injects -bd so they find the base. *)
-  let tmp_gw = Filename.temp_file "gwsetup_" ".gw" in
-  (* FIXME: we shouldn't ignore this return code. *)
-  let _ : Unix.process_status =
-    exec_f conf ~path:(!bin_dir // "gwu") [ in_base; "-o"; tmp_gw ]
-  in
-  Printf.eprintf "$ mkdir %s\n" old_dir;
-  (try Unix.mkdir old_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
-  if Sys.unix then Printf.eprintf "$ rm -rf %s/%s\n" old_dir in_base_dir
-  else (
-    Printf.eprintf "$ del %s\\%s\\*.*\n" old_dir in_base_dir;
-    Printf.eprintf "$ rmdir %s\\%s\n" old_dir in_base_dir);
-  flush stderr;
-  (try Mutil.rm_rf (old_dir // in_base_dir) with Sys_error _ -> ());
-  if Sys.unix then Printf.eprintf "$ mv %s %s/.\n" in_base_dir_path old_dir
-  else Printf.eprintf "$ move %s %s\\.\n" in_base_dir_path old_dir;
-  flush stderr;
-  Sys.rename in_base_dir_path (old_dir // in_base_dir);
-  let rc1 =
-    exec_f conf ~path:(!bin_dir // "gwc") [ tmp_gw; "-nofail"; "-o"; in_base ]
-  in
-  (try Sys.remove tmp_gw with Sys_error _ -> ());
-  Printf.eprintf "\n";
-  flush stderr;
-  if Command.is_failure rc1 then
-    let conf = { conf with comm = "gwc" } in
-    print_file "err_standard.htm" conn conf
-  else print_file "create_ok.htm" conn conf
+  let in_base = strip_spaces (s_getenv conf.env "anon") in
+  if not (is_existing_base in_base) then bad_base_name in_base conn conf
+  else
+    let gwb = base_path (in_base ^ ".gwb") in
+    let saved = get_bases_dir () // "old" // (in_base ^ ".gwb") in
+    let gw = tmp_gw in_base in
+    let plan = cleanup_plan in_base in
+    (* the rebuild by gwc is the step before the removal of the .gw: if it
+       fails, the original base is put back from old/ *)
+    let gwc_step = List.length plan - List.length (remove_gw gw) - 1 in
+    let rescue =
+      SetupCmd.
+        [
+          (Some gwc_step, [ Remove_tree gwb; Rename (saved, gwb) ]);
+          (None, remove_gw gw);
+        ]
+    in
+    launch ~rescue "base" conn conf plan
 
 let rec check_new_names l1 l2 conn conf =
   match (l1, l2) with
@@ -1218,13 +1643,13 @@ let rec check_new_names l1 l2 conn conf =
       if k <> x then (
         Printf.eprintf "Mismatch: k (%s) <> x (%s)\n" k x;
         flush stderr;
-        print_file "err_outd.htm" conn conf;
+        err_page "outdated" conn conf;
         raise Exit)
       else if not (Mutil.good_name v) then (
         let conf = { conf with env = ("o", v) :: conf.env } in
         Printf.eprintf "Bad name: (%s)\n" v;
         flush stderr;
-        print_file "err_name.htm" conn conf;
+        err_page "name" conn conf;
         raise Exit)
       else check_new_names l m conn conf
   | [], [] -> ()
@@ -1232,7 +1657,7 @@ let rec check_new_names l1 l2 conn conf =
       Printf.eprintf "Bad exit (l1:%d, l2:%d)\n" (List.length l1)
         (List.length l2);
       flush stderr;
-      print_file "err_outd.htm" conn conf;
+      err_page "outdated" conn conf;
       raise Exit
 
 let rec check_rename_conflict l conn conf =
@@ -1240,23 +1665,44 @@ let rec check_rename_conflict l conn conf =
   | x :: l ->
       if List.mem x l then (
         let conf = { conf with env = ("o", x) :: conf.env } in
-        print_file "err_cnfl.htm" conn conf;
+        err_page "conflict" conn conf;
         raise Exit)
       else check_rename_conflict l conn conf
   | [] -> ()
 
+(* the pairs (base, new name) of the form rename.htm, in its order *)
+let rename_pairs conf =
+  List.filter_map
+    (fun (k, v) ->
+      if k = "lang" || String.starts_with ~prefix:"gws_" k then None
+      else Some (k, strip_spaces (decode v)))
+    conf.env
+
+(* first step: check the new names and show what will be renamed *)
 let rename conn conf =
+  let rename_list = rename_pairs conf in
+  try
+    check_new_names rename_list (all_db @@ get_bases_dir ()) conn conf;
+    check_rename_conflict (snd (List.split rename_list)) conn conf;
+    match List.filter (fun (k, v) -> k <> v) rename_list with
+    | [] -> err_page "missing" conn conf
+    | changed ->
+        let lines = List.map (fun (k, v) -> k ^ " \u{2192} " ^ v) changed in
+        let conf = set_env conf "gws_renames" (String.concat "\n" lines) in
+        print_file "rename_1.htm" conn conf
+  with Exit -> ()
+
+let rename_1 conn conf =
   GWPARAM.init ();
   flush stderr;
-  let rename_list =
-    List.fold_left
-      (fun acc (k, v) ->
-        if k <> "lang" then (k, strip_spaces (decode v)) :: acc else acc)
-      [] conf.env
-    |> List.rev
-  in
+  let rename_list = rename_pairs conf in
+  let t0 = Unix.gettimeofday () in
+  (* the renamings done, for the result page *)
+  let renamed = ref [] in
   let rename_path src dst =
-    try Sys.rename src dst
+    try
+      Sys.rename src dst;
+      renamed := SetupCmd.Rename (src, dst) :: !renamed
     with Sys_error msg ->
       raise (Sys_error (Printf.sprintf "%s -> %s: %s" src dst msg))
   in
@@ -1323,11 +1769,13 @@ let rename conn conf =
             prerr_string msg;
             flush stderr;
             Out_channel.with_open_text comm_log (fun oc -> output_string oc msg);
-            print_file "err_standard.htm" conn conf;
+            err_page "failed" conn conf;
             raise Exit
         end)
       rename_list;
-    print_file "rename_ok.htm" conn conf
+    let ran = (List.rev !renamed, Unix.gettimeofday () -. t0) in
+    let conf = set_env conf "gws_list" "on" in
+    ok_page ~ran "rename" conn conf
   with
   | Exit ->
       Printf.eprintf "Failed renaming\n";
@@ -1335,16 +1783,28 @@ let rename conn conf =
   | Sys_error msg ->
       Printf.eprintf "System error during renaming: %s\n" msg;
       flush stderr;
-      (* raise Exit *)
-      print_file "err_standard.htm" conn conf
+      err_page "failed" conn conf
 
 let delete conn conf = print_file "delete_1.htm" conn conf
 
+(* the plan removes only existing bases, named by a valid base name: the
+   keys come from the request and could otherwise name any directory *)
 let delete_1 conn conf =
   List.iter
-    (fun (k, v) -> if v = "del" then Mutil.rm_rf (base_path (k ^ ".gwb")))
+    (fun (k, v) ->
+      if v = "del" && not (is_existing_base k) then
+        Printf.eprintf "delete: refused %S (not a base)\n%!" k)
     conf.env;
-  print_file "delete_ok.htm" conn conf
+  let deleted =
+    List.filter_map
+      (fun (k, v) -> if v = "del" && is_existing_base k then Some k else None)
+      conf.env
+  in
+  let st, _, ran = timed_execute conf (plan conf) in
+  let conf = set_env conf "gws_deleted" (String.concat ", " deleted) in
+  let conf = set_env conf "gws_list" "on" in
+  if Command.is_failure st then err_page ~ran "failed" conn conf
+  else ok_page ~ran "delete" conn conf
 
 let merge conn conf =
   let out_file =
@@ -1352,70 +1812,34 @@ let merge conn conf =
   in
   let conf = { conf with comm = "merge" } in
   let bases = selected conf.env in
-  if out_file = "" || List.length bases < 2 then
-    print_file "err_miss.htm" conn conf
-  else if not (Mutil.good_name out_file) then
-    print_file "err_name.htm" conn conf
-  else print_file "merge_1.htm" conn conf
+  if out_file = "" || List.length bases < 2 then err_page "missing" conn conf
+  else if not (Mutil.good_name out_file) then err_page "name" conn conf
+  else
+    match List.find_opt (fun b -> not (is_existing_base b)) bases with
+    | Some b -> bad_base_name b conn conf
+    | None -> print_file "merge_1.htm" conn conf
 
 let merge_1 conn conf =
-  let out_file =
-    match p_getenv conf.env "o" with Some f -> strip_spaces f | _ -> ""
-  in
+  let out_file = strip_spaces (s_getenv conf.env "o") in
   let bases = selected conf.env in
   Printf.eprintf "merge bases: %s -> %s\n%!" (String.concat ", " bases) out_file;
-  (* Allocate a temp file in /tmp for each base dump. Keyed by base name so
-     gwu and gwc agree on the path. Tools get bare base names; exec_f injects -bd. *)
-  let gw_temps =
-    List.map
-      (fun b -> (b, Filename.temp_file ("gwsetup_" ^ b ^ "_") ".gw"))
-      bases
-  in
-  let rc =
-    let rec loop = function
-      | [] -> Unix.WEXITED 0
-      | (b, gw_out) :: rest -> (
-          match exec_f conf ~path:(!bin_dir // "gwu") [ b; "-o"; gw_out ] with
-          | Unix.WEXITED rc when rc = 0 || rc = 1 -> loop rest
-          | _ as st -> st)
-    in
-    loop gw_temps
-  in
-  let rc =
-    if Command.is_failure rc then rc
-    else
-      let args =
-        let rec loop l =
-          match l with
-          | [] -> []
-          | [ (_, gw) ] -> [ gw ]
-          | (_, gw) :: l -> gw :: "-sep" :: loop l
-        in
-        loop gw_temps
+  match plan conf with
+  | [] -> err_page "missing" conn conf
+  | p ->
+      (* on failure, remove the .gw files the steps not run left *)
+      let rescue =
+        [
+          ( None,
+            List.concat_map
+              (fun b -> remove_gw (tmp_gw b))
+              (List.filter is_existing_base bases) );
+        ]
       in
-      exec_f conf ~path:(!bin_dir // "gwc") ("-f" :: "-o" :: out_file :: args)
-  in
-  List.iter (fun (_, gw) -> try Sys.remove gw with Sys_error _ -> ()) gw_temps;
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file "create_ok.htm" conn conf
+      launch ~rescue "base" conn conf p
 
-let ged2gwb conn conf =
-  let rc =
-    exec_f conf ~path:(!bin_dir // conf.comm)
-      ("-fne" :: "\"\"" :: parameters conf.env)
-  in
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file "create_ok.htm" conn conf
-
-let consang ok_file conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // conf.comm) @@ parameters conf.env in
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
-
-let update_nldb ok_file conn conf =
-  let rc = exec_f conf ~path:(!bin_dir // conf.comm) @@ parameters conf.env in
-  if Command.is_failure rc then print_file "err_standard.htm" conn conf
-  else print_file ok_file conn conf
+let ged2gwb = run_plan "base"
+let consang = run_plan
+let update_nldb = run_plan
 
 let print_typed_file conn conf typ fname =
   let printer_conf = printer_conf conn in
@@ -1445,35 +1869,45 @@ let raw_file fname conn conf =
   in
   print_typed_file conn conf typ fname
 
+(* an operation runs only with the token of its confirmation page (%T),
+   used once; the token is no option of the tool *)
+let with_token run_fn conn conf =
+  if use_token conf then
+    run_fn conn { conf with env = List.remove_assoc "token" conf.env }
+  else err_page "outdated" conn conf
+
 let with_opt_check check_fn run_fn conn conf =
   match p_getenv conf.env "opt" with
   | Some "check" -> check_fn conn conf
-  | _ -> run_fn conn conf
+  | _ -> with_token run_fn conn conf
 
 let setup_comm_ok s =
   match s with
   | "gwsetup" -> setup_gen
   | "simple" -> simple
   | "cleanup" -> cleanup
-  | "cleanup_1" -> cleanup_1
+  | "cleanup_1" -> with_token cleanup_1
   | "rename" -> rename
+  | "rename_1" -> with_token rename_1
+  | "job" -> job_page
+  | "job_stop" -> job_stop
+  | "jobs" -> jobs
   | "delete" -> delete
-  | "delete_1" -> delete_1
+  | "delete_1" -> with_token delete_1
   | "merge" -> merge
-  | "merge_1" -> merge_1
+  | "merge_1" -> with_token merge_1
   | "gwc" -> with_opt_check gwc_check gwc
   | "gwu" -> with_opt_check gwu_check gwu
   | "ged2gwb" -> with_opt_check ged2gwb_check ged2gwb
   | "gwb2ged" -> with_opt_check gwb2ged_check gwb2ged
-  | "consang" -> with_opt_check consang_check (consang "consang_ok.htm")
-  | "update_nldb" ->
-      with_opt_check update_nldb_check (update_nldb "update_nldb_ok.htm")
-  | "cache_files" ->
-      with_opt_check cache_files_check (cache_files "cache_files_ok.htm")
-  | "connex" -> with_opt_check connex_check (connex "connex_ok.htm")
-  | "anoma" -> with_opt_check cache_files_check (anoma "anoma_ok.htm")
-  | "gwdiff" -> with_opt_check gwdiff_check (gwdiff "gwdiff_ok.htm")
-  | "gwfixbase" -> with_opt_check gwfixbase_check (gwfixbase "gwfix_ok.htm")
+  | "consang" -> with_opt_check consang_check (consang "update")
+  | "update_nldb" -> with_opt_check update_nldb_check (update_nldb "update")
+  | "cache_files" -> with_opt_check cache_files_check (cache_files "update")
+  | "connex" -> with_opt_check connex_check connex
+  | "anoma" -> with_opt_check cache_files_check (anoma "anoma")
+  | "gwdiff" -> with_opt_check gwdiff_check (gwdiff "gwdiff")
+  | "gwfixbase" -> with_opt_check gwfixbase_check (gwfixbase "update")
+  | "reindex" -> with_opt_check cache_files_check (run_plan "update")
   | x ->
       if
         String.starts_with ~prefix:"doc/" x
@@ -1486,7 +1920,7 @@ let setup_comm comm conn conf =
   match p_getenv conf.env "cancel" with
   | Some _ ->
       setup_gen conn
-        { conf with env = [ ("lang", conf.lang); ("v", "main.htm") ] }
+        { conf with env = [ ("lang", conf.lang); ("v", "welcome.htm") ] }
   | None -> setup_comm_ok comm conn conf
 
 (* FIXME: This module mimics the in_channel behavior for strings to avoid
@@ -1541,6 +1975,7 @@ let input_lexicon lang =
   in
 
   let t = Hashtbl.create 501 in
+  let prio = Hashtbl.create 501 in
   match Statics.read "lang/lexicon.txt" with
   | None -> t
   | Some content -> (
@@ -1567,15 +2002,25 @@ let input_lexicon lang =
                match String.index_opt line ':' with
                | Some i ->
                    let line_lang = String.sub line 0 i in
-                   (if
-                      line_lang = lang
-                      || (line_lang = derived_lang && not (Hashtbl.mem t k))
-                    then
-                      let v =
-                        if i + 1 = String.length line then ""
-                        else String.sub line (i + 2) (String.length line - i - 2)
-                      in
-                      Hashtbl.add t k v);
+                   (* the language itself wins; else the derived language
+                      (pt for pt-br); else English, so that a key not yet
+                      translated is not shown as "[key]" *)
+                   let v () =
+                     if i + 1 = String.length line then ""
+                     else String.sub line (i + 2) (String.length line - i - 2)
+                   in
+                   let rank =
+                     if line_lang = lang then 3
+                     else if line_lang = derived_lang then 2
+                     else if line_lang = "en" then 1
+                     else 0
+                   in
+                   let best =
+                     Option.value ~default:0 (Hashtbl.find_opt prio k)
+                   in
+                   if rank > 0 && rank >= best then (
+                     Hashtbl.replace t k (v ());
+                     Hashtbl.replace prio k rank);
                    loop (input_logical_line ic)
                | None -> ()
              in
@@ -1605,6 +2050,27 @@ let setup conn (_addr, req) comm (env_str : Adef.encoded_string) =
       in
       let lexicon = input_lexicon lang in
       { lang; comm; env; request = req; lexicon }
+  in
+  (* the language code is printed into the pages and names a lexicon entry:
+     keep it to letters, digits and '-' *)
+  let conf =
+    let ok = function
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' -> true
+      | _ -> false
+    in
+    if conf.lang <> "" && String.for_all ok conf.lang then conf
+    else
+      { conf with lang = !default_lang; lexicon = input_lexicon !default_lang }
+  in
+  (* gws_* values are set by gwsetup for its pages, never by the request *)
+  let conf =
+    {
+      conf with
+      env =
+        List.filter
+          (fun (k, _) -> not (String.starts_with ~prefix:"gws_" k))
+          conf.env;
+    }
   in
   (* FIXME lang is a conf variable rather that env variable!! *)
   let conf = conf_with_env conf "lang" conf.lang in
@@ -1702,7 +2168,18 @@ let null_reopen flags fd =
     Unix.dup2 fd2 fd;
     Unix.close fd2)
 
-let setup_available_languages = [ "de"; "en"; "es"; "fr"; "it"; "lv"; "sv" ]
+let setup_languages =
+  [
+    ("de", "Deutsch");
+    ("en", "English");
+    ("es", "Espanol");
+    ("fr", "Francais");
+    ("it", "Italiano");
+    ("lv", "Latviesu");
+    ("sv", "Svenska");
+  ]
+
+let setup_available_languages = List.map fst setup_languages
 
 let intro () =
   let default_setup_lang =
@@ -1723,10 +2200,9 @@ let intro () =
   parse_cmd ();
   setup_log ~debug:!debug;
   if !bin_dir = "" then bin_dir := !setup_dir;
-  (* All tool invocations inject -bd via exec_f so they find bases in
+  (* All tool invocations inject -bd (see [tool]) so they find bases in
      bases_dir regardless of cwd. *)
   Secure.set_bases_dir @@ get_bases_dir ();
-  Printf.eprintf "Start gwsetup\n%!";
   default_lang := default_setup_lang;
 
   let get_lang () =
@@ -1746,10 +2222,15 @@ let intro () =
     else if !daemon then default_setup_lang
     else if String.length !lang_param >= 2 then !lang_param
     else begin
-      copy_text "" "intro.txt";
-      let x = String.lowercase_ascii (input_line stdin) in
+      print_string "GeneWeb setup\n\nLanguage of the web interface:\n\n";
+      List.iter (fun (c, n) -> Printf.printf "  %s  %s\n" c n) setup_languages;
+      Printf.printf "\nType a code, then Enter [%s]: %!" default_setup_lang;
+      let x =
+        try String.lowercase_ascii (String.trim (input_line stdin))
+        with End_of_file -> ""
+      in
       let lang =
-        if String.length x >= 2 then String.sub x 0 2 else default_setup_lang
+        if List.mem x setup_available_languages then x else default_setup_lang
       in
       copy_text lang "lang/intro.txt";
       lang
@@ -1768,6 +2249,13 @@ let intro () =
   with Sys_error _ -> ()
 
 let () =
+  (* gwsetup -job <dir>: run a job in the background, see SetupCmd.Job *)
+  (match Sys.argv with
+  | [| _; "-job"; dir |] ->
+      SetupCmd.Job.detach ();
+      SetupCmd.Job.run dir;
+      exit 0
+  | _ -> ());
   if Sys.unix then intro ()
   else if Sys.getenv_opt "WSERVER" = None then intro ();
   (* FIXME: this hack is necessary to avoid a cyclic dependency between

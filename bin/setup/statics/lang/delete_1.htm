@@ -19,6 +19,7 @@
 </div>
 <p>
 <form method="post" action="delete_1">
+%T
 <input type="hidden" name="lang" value="%l" />
 %k{<input type="hidden" name="%a" value="del" />|}
 [Are you sure you want to delete these databases?]
@@ -32,5 +33,9 @@
 [Warning: this suppression is definitive! To confirm, push this button.]
 <p>
 <dl><dt><dd><input type="submit" value="[Delete]"></dl>
+<p>
+[For information, this operation corresponds to the following commands][:]
+<pre>
+%X</pre>
 <p>
 [Return to the main menu.] (<a href="gwsetup?lang=%l;v=welcome.htm">welcome</a>)

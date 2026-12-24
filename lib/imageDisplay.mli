@@ -11,8 +11,14 @@ val print_source : config -> Geneweb_db.Driver.base -> string -> unit
     sub-folders, but cannot point outside images. A file of the directory of a
     person ([first_name.occ.surname], see [Image.key_dir_basename]) is refused
     to a visitor who may not see the images of that person
-    ([Image.has_access_to_carrousel]), as a private file is. A directory that
-    matches no person is not checked. *)
+    ([Image.has_access_to_carrousel]), as a private file is. A directory named
+    as a person who is not in the base is refused to visitors, any other
+    directory is not checked. *)
+
+val has_access_to_source : config -> Geneweb_db.Driver.base -> string -> bool
+(** [has_access_to_source conf base f] tells if the text [f] of the sources
+    folder may be shown: the ones of its [images] sub-folder, such as the
+    captions of the images of a person, follow the rules of [print_source]. *)
 
 val print : config -> Geneweb_db.Driver.base -> unit
 (** Searches image's filename in the environement [conf.env] and sends HTTP
@@ -27,11 +33,6 @@ val print_blason : config -> Geneweb_db.Driver.base -> unit
 val print_html : config -> unit
 (** Sends HTTP response with HTML page containg just image specified in
     arguments. *)
-
-val print_placeholder_gendered_portrait :
-  config -> Geneweb_db.Driver.person -> int -> unit
-(** prints html `<img>` tag of the default gendered portrait with square size
-    [size] *)
 
 val print_folder_images_json : config -> string option -> unit
 (** [print_folder_images_json conf folder] sends a JSON array of image paths

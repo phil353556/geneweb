@@ -63,6 +63,11 @@ val get_referer : config -> Adef.escaped_string
 
 val clean_html_tags : string -> string
 val clean_comment_tags : string -> string
+
+val json_for_script : Yojson.Safe.t -> string
+(** The JSON text to print in a [<script>] element: ['<'] is written [\u003c],
+    otherwise a string with [</script>] would close the element. *)
+
 val uri_encode : string -> string
 val uri_decode : string -> string
 
@@ -846,11 +851,6 @@ val get_opt : config -> string -> bool -> bool
 
 val display_options : config -> Adef.escaped_string
 
-type cache_visited_t =
-  (string, (Geneweb_db.Driver.iper * string) list) Hashtbl.t
-
-val record_visited : config -> Geneweb_db.Driver.iper -> unit
-
 val make_key :
   Geneweb_db.Driver.base ->
   ( Geneweb_db.Driver.iper,
@@ -876,13 +876,17 @@ val event_symbol : Config.config -> string -> string
     date-display keys [birth_symbol]/[death_symbol]. The result is HTML-escaped.
     Exposed to templates as [%evt_symbol.<name>;]. *)
 
+val is_script_url : string -> bool
+(** [is_script_url s] tells if [s] contains ["javascript:"], whatever its case
+    and the control characters inside it. *)
+
 val safe_html : string -> Adef.safe_string
 (** [safe_html s] sanitizes [s] element in order to fix ill-formed HTML input
     and to prevent XSS injection
 
     It removes any tag which is not allowed by geneweb. It removes all
-    attributes starting with ["on"]. It removes any attribute when the value
-    starts with ["javascript"]. Text is escaped using [escape_html]. *)
+    attributes starting with ["on"]. It removes any attribute when the value is
+    refused by {!is_script_url}. Text is escaped using [escape_html]. *)
 
 val string_with_macros :
   config -> (char * (unit -> string)) list -> string -> string
@@ -969,7 +973,4 @@ val evar_buttons : config -> string -> evar_button list -> string -> unit
     toggle evar *)
 
 val url_set_aux : config -> string -> string list -> string list -> string
-(** *)
-
-val parse_file_cached : string -> Geneweb_templ.Ast.t list
 (** *)
